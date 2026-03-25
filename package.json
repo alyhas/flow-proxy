@@ -10,6 +10,8 @@
   "scripts": {
     "start": "node src/cli.js",
     "test": "node src/test-imports.js",
+    "api:start": "node src/api/server.js",
+    "test:api": "node --test test/api",
     "account:add": "node src/cli.js accounts add",
     "account:list": "node src/cli.js accounts list",
     "run": "node src/cli.js run start",
