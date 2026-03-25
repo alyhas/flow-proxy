@@ -37,3 +37,29 @@ test('readApiSettings falls back to project api-data defaults', () => {
   assert.deepEqual([...settings.allowedTokens], []);
   assert.equal(settings.dataDir, path.resolve('D:/proxy/candidates/imagine-batch-runner', 'api-data'));
 });
+
+test('readApiSettings uses process.env when called without arguments', () => {
+  const previousHost = process.env.GROK_BATCH_API_HOST;
+  const previousPort = process.env.GROK_BATCH_API_PORT;
+
+  process.env.GROK_BATCH_API_HOST = '0.0.0.0';
+  process.env.GROK_BATCH_API_PORT = '9090';
+
+  try {
+    const settings = readApiSettings();
+    assert.equal(settings.host, '0.0.0.0');
+    assert.equal(settings.port, 9090);
+  } finally {
+    if (previousHost === undefined) {
+      delete process.env.GROK_BATCH_API_HOST;
+    } else {
+      process.env.GROK_BATCH_API_HOST = previousHost;
+    }
+
+    if (previousPort === undefined) {
+      delete process.env.GROK_BATCH_API_PORT;
+    } else {
+      process.env.GROK_BATCH_API_PORT = previousPort;
+    }
+  }
+});

@@ -53,7 +53,7 @@ function resolveInput(input) {
   };
 }
 
-export function readApiSettings(input = {}) {
+export function readApiSettings(input) {
   const { env, projectRoot } = resolveInput(input);
 
   return {
