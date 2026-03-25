@@ -62,6 +62,8 @@ For detailed guides:
 - **[Architecture](docs/architecture.md)** — Technical deep-dive for contributors
 - **[Usage Examples](docs/examples.md)** — Config files, parallel execution, auto-run
 
+See [docs/rest-api.md](docs/rest-api.md) for trusted-client API setup and request examples.
+
 ## Commands
 
 ```bash
@@ -82,6 +84,18 @@ npm start autorun start --interval 3h --config-dir ./autorun-configs
 See `batch-config.example.json` for config file format.
 
 Edit `src/config.js` for timeouts, rate limits, and browser settings.
+
+## REST API
+
+The project can also run as a trusted-client REST API using the same saved Grok account profiles as the CLI.
+
+Set `GROK_BATCH_API_HOST`, `GROK_BATCH_API_PORT`, `GROK_BATCH_API_TOKENS`, `GROK_BATCH_API_DEFAULT_PARALLEL`, and `GROK_BATCH_API_MAX_ACTIVE_RUNS`, then start it with:
+
+```bash
+npm run api:start
+```
+
+See [docs/rest-api.md](docs/rest-api.md) for setup steps and sample requests.
 
 ## Troubleshooting
 
