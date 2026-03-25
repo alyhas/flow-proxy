@@ -5,11 +5,16 @@ import chalk from 'chalk';
 import fs from 'fs/promises';
 import path from 'path';
 import { AccountManager } from './core/accounts.js';
-import { ParallelRunner } from './core/parallel-runner.js';
 import { AutoRunner } from './core/auto-runner.js';
+import {
+  mergeMaxExtendOptionsWithConfig,
+  mergeStartRunOptionsWithConfig,
+} from './core/cli-run-options.js';
+import { createRunService } from './core/run-service.js';
 import config from './config.js';
 
 const program = new Command();
+const runService = createRunService({ config });
 
 async function getGitCommitHash() {
   try {
@@ -106,159 +111,43 @@ run
       if (options.config) {
         console.log(chalk.gray(`Loading config from: ${options.config}\n`));
         const configData = JSON.parse(await fs.readFile(options.config, 'utf-8'));
-
-        // Merge config with options, but preserve config values for defaults
-        // Save original values to detect if they were explicitly set
-        // Note: defaults are autoDownload=true, autoUpscale=true, autoDelete=false
-        const parallelWasDefault = options.parallel === '1';
-        const countWasDefault = options.count === String(config.DEFAULT_BATCH_SIZE);
-        const autoDownloadWasDefault = options.autoDownload === true;
-        const autoUpscaleWasDefault = options.autoUpscale === true;
-        const autoDeleteWasDefault = options.autoDelete === false;
-
-        options = { ...configData, ...options };
-
-        // If parallel wasn't explicitly set on CLI, use config value
-        if (parallelWasDefault && configData.parallel !== undefined) {
-          options.parallel = configData.parallel;
-        }
-
-        // If count wasn't explicitly set on CLI, use config value
-        if (countWasDefault && configData.count !== undefined) {
-          options.count = configData.count;
-        }
-
-        // If auto-download wasn't explicitly set on CLI, use config value
-        if (autoDownloadWasDefault && configData.autoDownload !== undefined) {
-          options.autoDownload = configData.autoDownload;
-        }
-
-        // If auto-upscale wasn't explicitly set on CLI, use config value
-        if (autoUpscaleWasDefault && configData.autoUpscale !== undefined) {
-          options.autoUpscale = configData.autoUpscale;
-        }
-
-        // If auto-delete wasn't explicitly set on CLI, use config value
-        if (autoDeleteWasDefault && configData.autoDelete !== undefined) {
-          options.autoDelete = configData.autoDelete;
-        }
-
-        // If auto-extend wasn't explicitly set on CLI, use config value
-        if (options.autoExtend === false && configData.autoExtend !== undefined) {
-          options.autoExtend = configData.autoExtend;
-        }
-
-        // If extend-from-time wasn't explicitly set on CLI, use config value
-        if (options.extendFromTime === undefined && configData.extendFromTime !== undefined) {
-          options.extendFromTime = configData.extendFromTime;
-        }
-
-        // Handle downloadAndDeleteRemainingVideos from config
-        if (configData.downloadAndDeleteRemainingVideos !== undefined) {
-          options.downloadAndDeleteRemaining = configData.downloadAndDeleteRemainingVideos;
-        }
+        options = mergeStartRunOptionsWithConfig({
+          options,
+          configData,
+          defaultBatchSize: config.DEFAULT_BATCH_SIZE,
+        });
       }
 
-      // Validate auto-upscale requires auto-download
-      if (options.autoUpscale && !options.autoDownload) {
-        throw new Error('--auto-upscale requires --auto-download to be enabled');
-      }
-
-      // Validate auto-delete requires auto-download
-      if (options.autoDelete && !options.autoDownload) {
-        throw new Error('--auto-delete requires --auto-download to be enabled');
-      }
-
-      // Validate required fields
-      if (!options.account) {
-        throw new Error('--account is required (or specify in config file)');
-      }
-      if (!options.permalink) {
-        throw new Error('--permalink is required (or specify in config file)');
-      }
-      if (!options.prompt) {
-        throw new Error('--prompt is required (or specify in config file)');
-      }
-
-      // Validate inputs
-      const batchSize = parseInt(options.count, 10);
-      if (isNaN(batchSize) || batchSize < 1 || batchSize > 1000) {
-        throw new Error('Count must be between 1 and 1000');
-      }
-
-      const parallelism = parseInt(options.parallel, 10);
-      if (isNaN(parallelism) || parallelism < 1 || parallelism > 100) {
-        throw new Error('Parallel must be between 1 and 100');
-      }
-
-      if (!options.permalink.includes('grok.com/imagine')) {
-        throw new Error('Permalink must be a Grok Imagine URL');
-      }
-
-      // Parse and validate extend-from-time
-      let extendFromTime = null;
-      if (options.extendFromTime !== undefined) {
-        extendFromTime = parseFloat(options.extendFromTime);
-        if (isNaN(extendFromTime) || extendFromTime < 0) {
-          throw new Error('--extend-from-time must be a non-negative number (seconds)');
-        }
-      }
-
-      // Check if account exists
-      const accountManager = new AccountManager();
-      const exists = await accountManager.accountExists(options.account);
-      if (!exists) {
-        throw new Error(`Account "${options.account}" not found. Run "grok-batch accounts add ${options.account}" first.`);
-      }
-
-      console.log(chalk.blue('\n🚀 Starting batch run...\n'));
-      console.log(chalk.gray(`Code version: ${await getCodeVersionLabel()}`));
-      console.log(chalk.gray(`Account: ${options.account}`));
-      console.log(chalk.gray(`Permalink: ${options.permalink}`));
-      console.log(chalk.gray(`Batch size: ${batchSize}`));
-      console.log(chalk.gray(`Parallelism: ${parallelism} workers`));
-      if (options.autoExtend) {
-        console.log(chalk.gray(`Auto-extend: enabled (target ${config.MAX_VIDEO_DURATION}s)`));
-      }
-      if (extendFromTime != null) {
-        console.log(chalk.gray(`Extend from frame: ${extendFromTime}s`));
-      }
-      if (options.downloadAndDeleteRemaining) {
-        console.log(chalk.gray(`Download and delete remaining: enabled (autoDownload and autoDelete forced to true)`));
-      } else {
-        if (options.autoDownload) {
-          console.log(chalk.gray(`Auto-download: enabled`));
-        }
-        if (options.autoUpscale) {
-          console.log(chalk.gray(`Auto-upscale: enabled`));
-        }
-        if (options.autoDelete) {
-          console.log(chalk.gray(`Auto-delete: enabled`));
-        }
-      }
-      console.log('');
-
-      // Create and start runner (always use ParallelRunner, parallelism=1 runs sequentially)
-      const runner = new ParallelRunner({
-        accountAlias: options.account,
-        permalink: options.permalink,
-        prompt: options.prompt,
-        batchSize,
-        jobName: options.jobName,
-        parallelism,
-        autoDownload: options.autoDownload || false,
-        autoUpscale: options.autoUpscale || false,
-        autoDelete: options.autoDelete || false,
-        autoExtend: options.autoExtend || false,
-        extendFromTime,
-        downloadAndDeleteRemainingVideos: options.downloadAndDeleteRemaining || false,
+      await runService.runBatch(options, {
+        async onPrepared({ runnerMeta }) {
+          console.log(chalk.blue('\n🚀 Starting batch run...\n'));
+          console.log(chalk.gray(`Code version: ${await getCodeVersionLabel()}`));
+          console.log(chalk.gray(`Account: ${runnerMeta.accountAlias}`));
+          console.log(chalk.gray(`Permalink: ${runnerMeta.permalink}`));
+          console.log(chalk.gray(`Batch size: ${runnerMeta.batchSize}`));
+          console.log(chalk.gray(`Parallelism: ${runnerMeta.parallelism} workers`));
+          if (runnerMeta.autoExtend) {
+            console.log(chalk.gray(`Auto-extend: enabled (target ${config.MAX_VIDEO_DURATION}s)`));
+          }
+          if (runnerMeta.extendFromTime != null) {
+            console.log(chalk.gray(`Extend from frame: ${runnerMeta.extendFromTime}s`));
+          }
+          if (runnerMeta.downloadAndDeleteRemainingVideos) {
+            console.log(chalk.gray('Download and delete remaining: enabled (autoDownload and autoDelete forced to true)'));
+          } else {
+            if (runnerMeta.autoDownload) {
+              console.log(chalk.gray('Auto-download: enabled'));
+            }
+            if (runnerMeta.autoUpscale) {
+              console.log(chalk.gray('Auto-upscale: enabled'));
+            }
+            if (runnerMeta.autoDelete) {
+              console.log(chalk.gray('Auto-delete: enabled'));
+            }
+          }
+          console.log('');
+        },
       });
-
-      await runner.init();
-      const summary = await runner.start();
-
-      // Update account last used
-      await accountManager.updateLastUsed(options.account);
 
     } catch (error) {
       console.error(chalk.red(`\n✗ Error: ${error.message}\n`));
@@ -286,129 +175,36 @@ run
       if (options.config) {
         console.log(chalk.gray(`Loading config from: ${options.config}\n`));
         const configData = JSON.parse(await fs.readFile(options.config, 'utf-8'));
-
-        const parallelWasDefault = options.parallel === '1';
-        const countWasDefault = options.count === '1';
-        const autoDownloadWasDefault = options.autoDownload === true;
-        const autoUpscaleWasDefault = options.autoUpscale === true;
-        const autoDeleteWasDefault = options.autoDelete === false;
-
-        options = { ...configData, ...options };
-
-        if (parallelWasDefault && configData.parallel !== undefined) {
-          options.parallel = configData.parallel;
-        }
-        if (countWasDefault && configData.count !== undefined) {
-          options.count = configData.count;
-        }
-        if (autoDownloadWasDefault && configData.autoDownload !== undefined) {
-          options.autoDownload = configData.autoDownload;
-        }
-        if (autoUpscaleWasDefault && configData.autoUpscale !== undefined) {
-          options.autoUpscale = configData.autoUpscale;
-        }
-        if (autoDeleteWasDefault && configData.autoDelete !== undefined) {
-          options.autoDelete = configData.autoDelete;
-        }
-
-        // If extend-from-time wasn't explicitly set on CLI, use config value
-        if (options.extendFromTime === undefined && configData.extendFromTime !== undefined) {
-          options.extendFromTime = configData.extendFromTime;
-        }
+        options = mergeMaxExtendOptionsWithConfig({
+          options,
+          configData,
+        });
       }
 
-      // Validate auto-upscale requires auto-download
-      if (options.autoUpscale && !options.autoDownload) {
-        throw new Error('--auto-upscale requires --auto-download to be enabled');
-      }
-
-      // Validate auto-delete requires auto-download
-      if (options.autoDelete && !options.autoDownload) {
-        throw new Error('--auto-delete requires --auto-download to be enabled');
-      }
-
-      // Validate required fields
-      if (!options.account) {
-        throw new Error('--account is required (or specify in config file)');
-      }
-      if (!options.permalink) {
-        throw new Error('--permalink is required (or specify in config file)');
-      }
-      if (!options.prompt) {
-        throw new Error('--prompt is required (or specify in config file)');
-      }
-
-      // Validate inputs
-      const count = parseInt(options.count, 10);
-      if (isNaN(count) || count < 1 || count > 1000) {
-        throw new Error('Count must be between 1 and 1000');
-      }
-
-      const parallelism = parseInt(options.parallel, 10);
-      if (isNaN(parallelism) || parallelism < 1 || parallelism > 100) {
-        throw new Error('Parallel must be between 1 and 100');
-      }
-
-      if (!options.permalink.includes('grok.com/imagine')) {
-        throw new Error('Permalink must be a Grok Imagine URL');
-      }
-
-      // Parse and validate extend-from-time
-      let extendFromTime = null;
-      if (options.extendFromTime !== undefined) {
-        extendFromTime = parseFloat(options.extendFromTime);
-        if (isNaN(extendFromTime) || extendFromTime < 0) {
-          throw new Error('--extend-from-time must be a non-negative number (seconds)');
-        }
-      }
-
-      // Check if account exists
-      const accountManager = new AccountManager();
-      const exists = await accountManager.accountExists(options.account);
-      if (!exists) {
-        throw new Error(`Account "${options.account}" not found. Run "grok-batch accounts add ${options.account}" first.`);
-      }
-
-      console.log(chalk.blue('\n🔄 Starting max-extend run...\n'));
-      console.log(chalk.gray(`Code version: ${await getCodeVersionLabel()}`));
-      console.log(chalk.gray(`Account: ${options.account}`));
-      console.log(chalk.gray(`Source video: ${options.permalink}`));
-      console.log(chalk.gray(`Extension chains: ${count}`));
-      console.log(chalk.gray(`Parallelism: ${parallelism} workers`));
-      console.log(chalk.gray(`Target: ${config.MAX_VIDEO_DURATION}s (max duration)`));
-      if (extendFromTime != null) {
-        console.log(chalk.gray(`Extend from frame: ${extendFromTime}s`));
-      }
-      if (options.autoDownload) {
-        console.log(chalk.gray(`Auto-download: enabled`));
-      }
-      if (options.autoUpscale) {
-        console.log(chalk.gray(`Auto-upscale: enabled`));
-      }
-      if (options.autoDelete) {
-        console.log(chalk.gray(`Auto-delete: enabled (extensions only, original preserved)`));
-      }
-      console.log('');
-
-      const runner = new ParallelRunner({
-        accountAlias: options.account,
-        permalink: options.permalink,
-        prompt: options.prompt,
-        batchSize: count,
-        jobName: options.jobName,
-        parallelism,
-        autoDownload: options.autoDownload || false,
-        autoUpscale: options.autoUpscale || false,
-        autoDelete: options.autoDelete || false,
-        extendFromTime,
-        maxExtendMode: true,
+      await runService.runMaxExtend(options, {
+        async onPrepared({ runnerMeta }) {
+          console.log(chalk.blue('\n🔄 Starting max-extend run...\n'));
+          console.log(chalk.gray(`Code version: ${await getCodeVersionLabel()}`));
+          console.log(chalk.gray(`Account: ${runnerMeta.accountAlias}`));
+          console.log(chalk.gray(`Source video: ${runnerMeta.permalink}`));
+          console.log(chalk.gray(`Extension chains: ${runnerMeta.batchSize}`));
+          console.log(chalk.gray(`Parallelism: ${runnerMeta.parallelism} workers`));
+          console.log(chalk.gray(`Target: ${config.MAX_VIDEO_DURATION}s (max duration)`));
+          if (runnerMeta.extendFromTime != null) {
+            console.log(chalk.gray(`Extend from frame: ${runnerMeta.extendFromTime}s`));
+          }
+          if (runnerMeta.autoDownload) {
+            console.log(chalk.gray('Auto-download: enabled'));
+          }
+          if (runnerMeta.autoUpscale) {
+            console.log(chalk.gray('Auto-upscale: enabled'));
+          }
+          if (runnerMeta.autoDelete) {
+            console.log(chalk.gray('Auto-delete: enabled (extensions only, original preserved)'));
+          }
+          console.log('');
+        },
       });
-
-      await runner.init();
-      const summary = await runner.start();
-
-      // Update account last used
-      await accountManager.updateLastUsed(options.account);
 
     } catch (error) {
       console.error(chalk.red(`\n✗ Error: ${error.message}\n`));
