@@ -8,6 +8,7 @@ logs/
 cache/
 autorun-configs/
 downloads/
+.worktrees/
 
 # User-specific config files (may contain account info, permalinks, prompts)
 batch-config.json
