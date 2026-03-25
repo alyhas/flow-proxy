@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createServer } from '../../src/api/server.js';
 
 function createFakeDeps() {
@@ -225,6 +226,73 @@ test('POST /v1/runs executes a batch run with server-configured parallelism', as
     assert.equal(deps.calls.runBatch[0].parallel, '2');
     assert.deepEqual(deps.calls.release, ['demo']);
     assert.equal(body.artifacts.logUrl, `/v1/jobs/${body.jobId}/log`);
+  } finally {
+    await close();
+  }
+});
+
+test('absolute-form /v1 requests still require bearer auth', async () => {
+  const server = createServer(createFakeDeps());
+  const { baseUrl, close } = await listen(server);
+  const { port } = new URL(baseUrl);
+
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: Number(port),
+        method: 'GET',
+        path: 'http://proxy.example/v1/accounts',
+      }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode,
+            body,
+          });
+        });
+      });
+
+      req.on('error', reject);
+      req.end();
+    });
+
+    assert.equal(response.statusCode, 401);
+  } finally {
+    await close();
+  }
+});
+
+test('POST /v1/runs releases the admission slot when job creation fails', async () => {
+  const deps = createFakeDeps();
+  deps.jobStore.create = async () => {
+    throw new Error('disk full');
+  };
+
+  const server = createServer(deps);
+  const { baseUrl, close } = await listen(server);
+
+  try {
+    const res = await fetch(`${baseUrl}/v1/runs`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer good',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        account: 'demo',
+        permalink: 'https://grok.com/imagine/post/example',
+        prompt: 'make it cinematic',
+        count: 2,
+      }),
+    });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(deps.calls.release, ['demo']);
   } finally {
     await close();
   }

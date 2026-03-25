@@ -39,8 +39,8 @@ function getDefaultDeps() {
   };
 }
 
-function ensureAllowed(req, settings) {
-  if (!req.url?.startsWith('/v1/')) {
+function ensureAllowed(req, pathname, settings) {
+  if (!pathname.startsWith('/v1/')) {
     return;
   }
 
@@ -124,16 +124,18 @@ async function runAndPersist({
   }
 
   const release = await admission.acquire(body.account);
-  const createdJob = await jobStore.create({
-    jobType,
-    accountAlias: body.account,
-    request: body,
-    parallelUsed: settings.defaultParallelPerRun,
-  });
-
-  const runRequest = normalizeRunRequest(body, settings, createdJob.jobId);
+  let createdJob = null;
+  let runRequest = null;
 
   try {
+    createdJob = await jobStore.create({
+      jobType,
+      accountAlias: body.account,
+      request: body,
+      parallelUsed: settings.defaultParallelPerRun,
+    });
+    runRequest = normalizeRunRequest(body, settings, createdJob.jobId);
+
     await jobStore.update(createdJob.jobId, {
       status: 'IN_PROGRESS',
       runnerJobName: runRequest.jobName,
@@ -153,16 +155,20 @@ async function runAndPersist({
 
     return serializeJobRecord(updated);
   } catch (error) {
-    const updated = await jobStore.update(createdJob.jobId, {
-      status: 'FAILED',
-      runnerJobName: runRequest.jobName,
-      parallelUsed: settings.defaultParallelPerRun,
-      errorMessage: error.message,
-    });
+    if (createdJob && runRequest) {
+      const updated = await jobStore.update(createdJob.jobId, {
+        status: 'FAILED',
+        runnerJobName: runRequest.jobName,
+        parallelUsed: settings.defaultParallelPerRun,
+        errorMessage: error.message,
+      });
 
-    throw createHttpError(error.statusCode ?? 500, error.message, {
-      responseBody: serializeJobRecord(updated),
-    });
+      throw createHttpError(error.statusCode ?? 500, error.message, {
+        responseBody: serializeJobRecord(updated),
+      });
+    }
+
+    throw createHttpError(error.statusCode ?? 500, error.message);
   } finally {
     await release();
   }
@@ -240,7 +246,7 @@ export function createServer(overrides = {}) {
         return;
       }
 
-      ensureAllowed(req, deps.settings);
+      ensureAllowed(req, pathname, deps.settings);
 
       if (req.method === 'GET' && pathname === '/v1/accounts') {
         const accounts = await deps.listAccounts();
