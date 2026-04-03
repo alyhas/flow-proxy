@@ -10,7 +10,7 @@ export class BusyError extends Error {
 export function createAdmissionController({
   maxActiveRunsGlobal = 1,
 } = {}) {
-  const activeAccounts = new Set();
+  const activeAccounts = new Map();
   let activeRuns = 0;
 
   return {
@@ -19,15 +19,11 @@ export function createAdmissionController({
         throw new Error('account alias is required');
       }
 
-      if (activeAccounts.has(accountAlias)) {
-        throw new BusyError(`Account "${accountAlias}" is busy`, 'ACCOUNT_BUSY');
-      }
-
       if (activeRuns >= maxActiveRunsGlobal) {
         throw new BusyError('Global capacity is busy', 'GLOBAL_CAPACITY_REACHED');
       }
 
-      activeAccounts.add(accountAlias);
+      activeAccounts.set(accountAlias, (activeAccounts.get(accountAlias) || 0) + 1);
       activeRuns += 1;
 
       let released = false;
@@ -38,14 +34,19 @@ export function createAdmissionController({
         }
 
         released = true;
-        activeAccounts.delete(accountAlias);
+        const nextCount = Math.max(0, (activeAccounts.get(accountAlias) || 1) - 1);
+        if (nextCount > 0) {
+          activeAccounts.set(accountAlias, nextCount);
+        } else {
+          activeAccounts.delete(accountAlias);
+        }
         activeRuns = Math.max(0, activeRuns - 1);
       };
     },
 
     snapshot() {
       return {
-        activeAccounts: [...activeAccounts].sort(),
+        activeAccounts: [...activeAccounts.keys()].sort(),
         activeRuns,
         maxActiveRunsGlobal,
       };

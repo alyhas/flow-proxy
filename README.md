@@ -89,13 +89,96 @@ Edit `src/config.js` for timeouts, rate limits, and browser settings.
 
 The project can also run as a trusted-client REST API using the same saved Grok account profiles as the CLI.
 
-Set `GROK_BATCH_API_HOST`, `GROK_BATCH_API_PORT`, `GROK_BATCH_API_TOKENS`, `GROK_BATCH_API_DEFAULT_PARALLEL`, and `GROK_BATCH_API_MAX_ACTIVE_RUNS`, then start it with:
+Set:
+
+```bash
+GROK_BATCH_API_HOST=127.0.0.1
+GROK_BATCH_API_PORT=8787
+GROK_BATCH_API_TOKENS=replace-me
+GROK_BATCH_API_DEFAULT_ACCOUNT=my-account
+GROK_BATCH_API_DEFAULT_PARALLEL=2
+GROK_BATCH_API_MAX_ACTIVE_RUNS=1
+GROK_BATCH_API_OUTPUT_RETENTION_HOURS=24
+```
+
+Then start it with:
 
 ```bash
 npm run api:start
 ```
 
-See [docs/rest-api.md](docs/rest-api.md) for setup steps and sample requests.
+Public async generation endpoints:
+
+- `POST /v1/images/generations` for text-to-image
+- `POST /v1/videos/generations` for text-to-video
+- `POST /v1/images/edits` for image-to-image
+- `POST /v1/videos/from-image` for image-to-video
+- `GET /v1/jobs/:jobId` for shared polling
+- `GET /v1/jobs/:jobId/files/:name` for proxy-hosted outputs
+
+Example text-to-video request:
+
+```json
+{
+  "model": "grok-imagine-video",
+  "input": {
+    "prompt": "camera slowly pushes in",
+    "ratio": "9:16",
+    "duration": "6",
+    "quality": "480p"
+  }
+}
+```
+
+Example image-to-image JSON request:
+
+```json
+{
+  "model": "grok-imagine-image",
+  "input": {
+    "prompt": "turn this into watercolor",
+    "image_url": "https://example.com/source.png",
+    "ratio": "1:1"
+  }
+}
+```
+
+Image-input routes also accept `multipart/form-data` with file field `image`.
+
+See [docs/rest-api.md](docs/rest-api.md) for setup steps, route details, and polling examples.
+
+## Electron Operator Console
+
+The repo now includes a Windows-first Electron operator console under `frontend/desktop/` for managing the local Grok runtime.
+
+What it covers:
+
+- Grok account auth from the desktop UI
+- proxy start/stop and health
+- Cloudflare tunnel login, setup, and lifecycle
+- structured settings editing for the local runtime
+- jobs, progress, artifacts, and log/file shortcuts
+
+Install Electron with the regular project install, then launch the app with:
+
+```bash
+npm install
+npm run desktop:start
+```
+
+The app reuses the same local profiles, `api-data`, logs, and downloads as the CLI/API runtime. Desktop settings are stored in `api-data/desktop/`.
+
+For a true double-click launcher on Windows, use [Launch-Grok-Console.cmd](Launch-Grok-Console.cmd). It opens the Electron console and auto-starts both the local proxy and the Cloudflare tunnel.
+
+For live-only operator automation and Playwright Electron checks, see [docs/desktop-live-testing.md](docs/desktop-live-testing.md). The live tooling adds:
+
+- `npm run desktop:preflight`
+- `npm run desktop:start:live`
+- `npm run desktop:test:live`
+
+Those scripts are meant for the real Windows operator machine, not CI, and they intentionally fail if the proxy or tunnel is already running outside the live session.
+
+For a client-facing guide to the public Cloudflare Tunnel API, see [docs/external-client-integration.md](docs/external-client-integration.md).
 
 ## Troubleshooting
 

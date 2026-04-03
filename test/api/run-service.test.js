@@ -153,6 +153,28 @@ test('run service rejects invalid numeric bounds and extend-from-time values', a
   );
 });
 
+test('run service treats null extend-from-time as unset', async () => {
+  const { createRunService } = await loadRunServiceModule();
+
+  assert.equal(typeof createRunService, 'function', 'createRunService should be exported');
+
+  const accountManager = createFakeAccountManager({ demo: true });
+  const runnerHarness = createRunnerHarness({ status: 'COMPLETED', successful: 1 });
+  const service = createRunService({
+    accountManager,
+    runnerFactory: runnerHarness.runnerFactory,
+  });
+
+  const result = await service.runBatch({
+    account: 'demo',
+    permalink: 'https://grok.com/imagine/post/example',
+    prompt: 'make it cinematic',
+    extendFromTime: null,
+  });
+
+  assert.equal(result.runnerMeta.extendFromTime, null);
+});
+
 test('run service runs batch jobs with normalized options and updates last used on success', async () => {
   const { createRunService } = await loadRunServiceModule();
 
@@ -224,6 +246,98 @@ test('run service runs batch jobs with normalized options and updates last used 
     { method: 'accountExists', alias: 'demo' },
     { method: 'updateLastUsed', alias: 'demo' },
   ]);
+});
+
+test('run service carries exact duration and quality selections for batch jobs', async () => {
+  const { createRunService } = await loadRunServiceModule();
+
+  assert.equal(typeof createRunService, 'function', 'createRunService should be exported');
+
+  const accountManager = createFakeAccountManager({ demo: true });
+  const runnerHarness = createRunnerHarness({ status: 'COMPLETED', successful: 1 });
+  const service = createRunService({
+    accountManager,
+    runnerFactory: runnerHarness.runnerFactory,
+  });
+
+  const result = await service.runBatch({
+    account: 'demo',
+    permalink: 'https://grok.com/imagine/post/example',
+    prompt: 'make it cinematic',
+    count: '1',
+    duration: '6',
+    quality: '480p',
+  });
+
+  assert.deepEqual(result.runnerMeta, {
+    accountAlias: 'demo',
+    permalink: 'https://grok.com/imagine/post/example',
+    prompt: 'make it cinematic',
+    batchSize: 1,
+    jobName: undefined,
+    parallelism: 1,
+    autoDownload: false,
+    autoUpscale: false,
+    autoDelete: false,
+    autoExtend: false,
+    extendFromTime: null,
+    downloadAndDeleteRemainingVideos: false,
+    maxExtendMode: false,
+    duration: 6,
+    quality: '480p',
+  });
+
+  assert.deepEqual(runnerHarness.calls, [
+    {
+      method: 'runnerFactory',
+      options: {
+        accountAlias: 'demo',
+        permalink: 'https://grok.com/imagine/post/example',
+        prompt: 'make it cinematic',
+        batchSize: 1,
+        jobName: undefined,
+        parallelism: 1,
+        autoDownload: false,
+        autoUpscale: false,
+        autoDelete: false,
+        autoExtend: false,
+        extendFromTime: null,
+        downloadAndDeleteRemainingVideos: false,
+        maxExtendMode: false,
+        duration: 6,
+        quality: '480p',
+      },
+    },
+    { method: 'init' },
+    { method: 'start' },
+  ]);
+});
+
+test('run service forwards exact duration and quality selections to the runner', async () => {
+  const { createRunService } = await loadRunServiceModule();
+
+  assert.equal(typeof createRunService, 'function', 'createRunService should be exported');
+
+  const accountManager = createFakeAccountManager({ demo: true });
+  const runnerHarness = createRunnerHarness({ status: 'COMPLETED', successful: 1 });
+  const service = createRunService({
+    accountManager,
+    runnerFactory: runnerHarness.runnerFactory,
+  });
+
+  const result = await service.runBatch({
+    account: 'demo',
+    permalink: 'https://grok.com/imagine/post/example',
+    prompt: 'make it cinematic',
+    count: '1',
+    duration: '6',
+    quality: '480p',
+  });
+
+  assert.equal(result.runnerMeta.duration, 6);
+  assert.equal(result.runnerMeta.quality, '480p');
+  assert.equal(runnerHarness.calls[0].options.duration, 6);
+  assert.equal(runnerHarness.calls[0].options.quality, '480p');
 });
 
 test('run service runs max-extend jobs with maxExtendMode enabled', async () => {

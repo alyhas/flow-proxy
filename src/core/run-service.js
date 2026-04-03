@@ -25,7 +25,7 @@ function parseBoundedInteger(value, label, defaultValue, min, max) {
 }
 
 function parseExtendFromTime(value) {
-  if (value === undefined) {
+  if (value === undefined || value === null || value === '') {
     return null;
   }
 
@@ -35,6 +35,47 @@ function parseExtendFromTime(value) {
   }
 
   return parsed;
+}
+
+function parseExactDuration(value) {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+
+  const normalized = String(value).trim();
+  if (normalized !== '6' && normalized !== '10') {
+    throw new Error('duration must be 6 or 10');
+  }
+
+  return Number(normalized);
+}
+
+function parseExactQuality(value) {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized !== '480p' && normalized !== '720p') {
+    throw new Error('quality must be 480p or 720p');
+  }
+
+  return normalized;
+}
+
+function applyExactSelections(target, options) {
+  const duration = parseExactDuration(options.duration);
+  const quality = parseExactQuality(options.quality);
+
+  if (duration !== null) {
+    target.duration = duration;
+  }
+
+  if (quality !== null) {
+    target.quality = quality;
+  }
+
+  return target;
 }
 
 function validateDownloadOptions(options) {
@@ -67,7 +108,7 @@ function normalizeBatchOptions(options, appConfig) {
   validateDownloadOptions(options);
   validatePermalink(options.permalink);
 
-  return {
+  return applyExactSelections({
     accountAlias: options.account,
     permalink: options.permalink,
     prompt: options.prompt,
@@ -83,7 +124,7 @@ function normalizeBatchOptions(options, appConfig) {
       options.downloadAndDeleteRemainingVideos ?? options.downloadAndDeleteRemaining
     ),
     maxExtendMode: false,
-  };
+  }, options);
 }
 
 function normalizeMaxExtendOptions(options) {
@@ -93,7 +134,7 @@ function normalizeMaxExtendOptions(options) {
   validateDownloadOptions(options);
   validatePermalink(options.permalink);
 
-  return {
+  return applyExactSelections({
     accountAlias: options.account,
     permalink: options.permalink,
     prompt: options.prompt,
@@ -105,7 +146,7 @@ function normalizeMaxExtendOptions(options) {
     autoDelete: Boolean(options.autoDelete),
     extendFromTime: parseExtendFromTime(options.extendFromTime),
     maxExtendMode: true,
-  };
+  }, options);
 }
 
 export function createRunService({

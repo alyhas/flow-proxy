@@ -18,6 +18,8 @@ export class ParallelRunner {
       batchSize = config.DEFAULT_BATCH_SIZE,
       jobName = `job_${Date.now()}`,
       parallelism = config.DEFAULT_PARALLELISM || 10,
+      duration = null,
+      quality = null,
       autoDownload = false,
       autoUpscale = false,
       autoDelete = false,
@@ -36,6 +38,8 @@ export class ParallelRunner {
     this.batchSize = batchSize;
     this.jobName = jobName;
     this.parallelism = parallelism;
+    this.duration = duration;
+    this.quality = quality;
     this.downloadAndDeleteRemainingVideos = downloadAndDeleteRemainingVideos;
 
     // When downloadAndDeleteRemainingVideos is enabled, force autoDownload and autoDelete
@@ -88,6 +92,16 @@ export class ParallelRunner {
     if (this.downloadAndDeleteRemainingVideos) {
       await this.logger.info('downloadAndDeleteRemainingVideos enabled - autoDownload and autoDelete forced to true');
     }
+    if (this.duration != null || this.quality != null) {
+      const exactParts = [];
+      if (this.duration != null) {
+        exactParts.push(`duration ${this.duration}s`);
+      }
+      if (this.quality != null) {
+        exactParts.push(`quality ${this.quality}`);
+      }
+      await this.logger.info(`Exact selection: ${exactParts.join(', ')}`);
+    }
 
     // Initialize manifest (stored in cacheDir)
     this.manifest = new ManifestManager(this.cacheDir);
@@ -122,6 +136,8 @@ export class ParallelRunner {
           this.logger,
           this.cacheDir,
           {
+            duration: this.duration,
+            quality: this.quality,
             autoDownload: this.autoDownload,
             autoUpscale: this.autoUpscale,
             autoDelete: this.autoDelete,
@@ -277,14 +293,21 @@ export class ParallelRunner {
   async _printSummary() {
     const summary = this.manifest.getSummary();
 
-    // Get duration setting from first worker that has one
+    // Get effective settings from the first worker that selected them
     const selectedDuration = this.workers.find(w => w.selectedDuration)?.selectedDuration;
-    const durationDisplay = selectedDuration ? `max (${selectedDuration})` : 'default';
+    const selectedQuality = this.workers.find(w => w.selectedResolution)?.selectedResolution;
+    const durationDisplay = this.duration != null
+      ? `exact (${this.duration}s)`
+      : (selectedDuration ? `max (${selectedDuration})` : 'default');
+    const qualityDisplay = this.quality != null
+      ? `exact (${this.quality})`
+      : (selectedQuality ? `max (${selectedQuality})` : 'default');
 
     // Console output: color-coded emoji summary
     console.log(chalk.blue('\n📊 Run Summary:\n'));
     console.log(chalk.gray(`  Workers: ${this.parallelism}`));
     console.log(chalk.gray(`  Duration setting: ${durationDisplay}`));
+    console.log(chalk.gray(`  Quality setting: ${qualityDisplay}`));
     console.log(chalk.gray(`  Total attempts: ${summary.totalAttempts}`));
     console.log(chalk.green(`    ✓ Successful: ${summary.successful}`));
     if (summary.contentModerated > 0) {
@@ -339,6 +362,7 @@ export class ParallelRunner {
     await this.logger.logToFileOnly('=== Run Summary ===');
     await this.logger.logToFileOnly(`Workers: ${this.parallelism}`);
     await this.logger.logToFileOnly(`Duration setting: ${durationDisplay}`);
+    await this.logger.logToFileOnly(`Quality setting: ${qualityDisplay}`);
     await this.logger.logToFileOnly(`Total attempts: ${summary.totalAttempts}`);
     await this.logger.logToFileOnly(`  Successful: ${summary.successful}`);
     if (summary.contentModerated > 0) {

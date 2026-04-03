@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Grok Operator Console</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-backdrop"></div>
+    <div class="page-shell" data-testid="app-shell">
+      <aside class="sidebar" data-testid="sidebar">
+        <div class="brand" data-testid="brand">
+          <div class="brand-mark">G</div>
+          <div>
+            <div class="brand-kicker">Operator Console</div>
+            <div class="brand-title">Grok Proxy</div>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Primary" data-testid="primary-nav">
+          <button class="nav-item is-active" data-view="dashboard" data-testid="nav-dashboard" type="button">Dashboard</button>
+          <button class="nav-item" data-view="jobs" data-testid="nav-jobs" type="button">Jobs</button>
+          <button class="nav-item" data-view="accounts" data-testid="nav-accounts" type="button">Accounts</button>
+          <button class="nav-item" data-view="proxy" data-testid="nav-proxy" type="button">Proxy</button>
+          <button class="nav-item" data-view="tunnel" data-testid="nav-tunnel" type="button">Tunnel</button>
+          <button class="nav-item" data-view="settings" data-testid="nav-settings" type="button">Settings</button>
+        </nav>
+
+        <section class="sidebar-panel" data-testid="quick-actions-panel">
+          <div class="panel-heading">
+            <span>Quick actions</span>
+          </div>
+          <div class="stack" id="sidebar-actions" data-testid="quick-actions"></div>
+        </section>
+
+        <section class="sidebar-footer" data-testid="bridge-status-panel">
+          <div class="status-badge" id="connection-badge" data-testid="bridge-connection">Connecting</div>
+          <p class="sidebar-note" id="bridge-note" data-testid="bridge-note">Waiting for desktop bridge.</p>
+        </section>
+      </aside>
+
+      <main class="workspace" data-testid="workspace">
+        <header class="topbar" data-testid="topbar">
+          <div>
+            <p class="eyebrow" id="view-eyebrow">Dashboard</p>
+            <h1 id="view-title">Control center</h1>
+          </div>
+          <div class="topbar-meta">
+            <div class="pill" id="runtime-pill" data-testid="bridge-runtime-pill">Local host</div>
+            <button class="button button-ghost" id="refresh-button" type="button" data-testid="refresh-button">Refresh</button>
+          </div>
+        </header>
+
+        <section class="hero" id="hero-panel" data-testid="hero-panel">
+          <div class="hero-copy" data-testid="hero-copy">
+            <div class="hero-tag">Current system</div>
+            <h2 id="hero-title">Keep the proxy running, the tunnel healthy, and the queue visible.</h2>
+            <p id="hero-description">A concise operations surface for the local Grok runtime, job queue, and Cloudflare tunnel.</p>
+          </div>
+          <div class="hero-metrics" id="hero-metrics" data-testid="hero-metrics"></div>
+        </section>
+
+        <section class="content-grid" data-testid="content-grid">
+          <div class="panel panel-main" data-testid="main-panel">
+            <div class="panel-header" data-testid="main-panel-header">
+              <div>
+                <div class="panel-kicker" id="main-panel-kicker">Overview</div>
+                <h3 id="main-panel-title">System snapshot</h3>
+              </div>
+              <div class="panel-tools" id="panel-tools" data-testid="panel-tools"></div>
+            </div>
+            <div id="view-root" data-testid="view-root"></div>
+          </div>
+
+          <aside class="panel panel-detail" id="detail-panel" data-testid="detail-panel">
+            <div class="panel-header" data-testid="detail-panel-header">
+              <div>
+                <div class="panel-kicker">Detail</div>
+                <h3>Selected item</h3>
+              </div>
+            </div>
+            <div id="detail-root" class="detail-root" data-testid="detail-root">
+              <div class="empty-state" data-testid="detail-empty">
+                <div class="empty-illustration" data-testid="detail-empty-icon">[]</div>
+                <div>
+                  <h4>No selection yet</h4>
+                  <p>Pick a job, account, or subsystem to inspect more detail without cluttering the main view.</p>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -34,6 +34,8 @@ export class ParallelWorker {
     this.downloadAndDeleteRemainingVideos = options.downloadAndDeleteRemainingVideos || false;
 
     // Video settings selection (opt-in)
+    this.duration = options.duration ?? null;
+    this.quality = options.quality ?? null;
     this.selectMaxDuration = options.selectMaxDuration || false;
     this.selectMaxResolution = options.selectMaxResolution || false;
 
@@ -120,11 +122,17 @@ export class ParallelWorker {
       // Switch to video mode if on an image page (Settings → Make Video)
       await this._selectVideoMode();
 
-      // Select maximum video duration and resolution (once per worker session, if enabled)
-      if (this.selectMaxDuration) {
+      // Select exact video settings when requested; otherwise preserve the existing
+      // "select maximum" behavior for callers that opt into it.
+      if (this.duration != null) {
+        await this._selectDuration(`${this.duration}s`);
+      } else if (this.selectMaxDuration) {
         await this._selectMaxDuration();
       }
-      if (this.selectMaxResolution) {
+
+      if (this.quality) {
+        await this._selectResolution(String(this.quality));
+      } else if (this.selectMaxResolution) {
         await this._selectMaxResolution();
       }
 
@@ -327,35 +335,8 @@ export class ParallelWorker {
   async _selectMaxDuration(pattern = null) {
     const durationPattern = pattern || /^\d+s$/;
     try {
-      // Focus prompt input to reveal inline duration/resolution pills (new UI)
-      const promptInput = await this.page.$(selectors.PROMPT_INPUT);
-      if (promptInput) {
-        await promptInput.click();
-        await sleep(config.UI_ACTION_DELAY);
-      }
-
-      // Find all visible buttons matching the duration pattern
-      const buttons = await this.page.$$('button');
-      const durationButtons = [];
-
-      for (const button of buttons) {
-        const isVisible = await button.isVisible().catch(() => false);
-        if (!isVisible) continue;
-
-        const ariaLabel = await button.getAttribute('aria-label').catch(() => '');
-        const text = await button.innerText().catch(() => '');
-        const label = (ariaLabel || text).trim();
-
-        if (durationPattern.test(label)) {
-          // Extract numeric part (e.g., "10" from "10s" or "+10s")
-          const numericPart = parseInt(label.replace(/[^\d]/g, ''), 10);
-          durationButtons.push({
-            button,
-            duration: numericPart,
-            label,
-          });
-        }
-      }
+      await this._focusPromptForInlineOptions();
+      const durationButtons = await this._collectDurationButtons(durationPattern);
 
       if (durationButtons.length === 0) {
         this.logger.warn(`[Worker ${this.workerId}] No duration buttons found (pattern: ${durationPattern}), using default`);
@@ -379,40 +360,45 @@ export class ParallelWorker {
   }
 
   /**
+   * Select an exact video duration label such as "6s" or "10s".
+   * @private
+   */
+  async _selectDuration(targetLabel) {
+    try {
+      await this._focusPromptForInlineOptions();
+      const durationButtons = await this._collectDurationButtons(/^\d+s$/);
+
+      if (durationButtons.length === 0) {
+        this.logger.warn(`[Worker ${this.workerId}] No duration buttons found, using default`);
+        return;
+      }
+
+      const target = durationButtons.find((entry) => entry.label === targetLabel);
+      if (!target) {
+        this.logger.warn(`[Worker ${this.workerId}] Duration "${targetLabel}" not available, using default`);
+        return;
+      }
+
+      await target.button.click();
+      await sleep(config.UI_ACTION_DELAY);
+
+      this.selectedDuration = target.label;
+      this.logger.info(`[Worker ${this.workerId}] Selected video duration: ${this.selectedDuration}`);
+    } catch (error) {
+      this.logger.warn(`[Worker ${this.workerId}] Duration selection failed: ${error.message}, using default`);
+      this.selectedDuration = null;
+    }
+  }
+
+  /**
    * Select the maximum available video resolution.
    * New UI: resolution pills appear inline below the prompt when it's focused.
    * @private
    */
   async _selectMaxResolution() {
     try {
-      // Focus prompt input to reveal inline duration/resolution pills (new UI)
-      const promptInput = await this.page.$(selectors.PROMPT_INPUT);
-      if (promptInput) {
-        await promptInput.click();
-        await sleep(config.UI_ACTION_DELAY);
-      }
-
-      // Find all visible buttons matching resolution pattern (e.g., "480p", "720p")
-      const buttons = await this.page.$$('button');
-      const resolutionButtons = [];
-
-      for (const button of buttons) {
-        const isVisible = await button.isVisible().catch(() => false);
-        if (!isVisible) continue;
-
-        const ariaLabel = await button.getAttribute('aria-label').catch(() => '');
-        const text = await button.innerText().catch(() => '');
-        const label = (ariaLabel || text).trim();
-
-        const match = label.match(/^(\d+)p$/);
-        if (match) {
-          resolutionButtons.push({
-            button,
-            resolution: parseInt(match[1], 10),
-            label,
-          });
-        }
-      }
+      await this._focusPromptForInlineOptions();
+      const resolutionButtons = await this._collectResolutionButtons();
 
       if (resolutionButtons.length === 0) {
         this.logger.warn(`[Worker ${this.workerId}] No resolution buttons found, using default resolution`);
@@ -433,6 +419,113 @@ export class ParallelWorker {
       this.logger.warn(`[Worker ${this.workerId}] Resolution selection failed: ${error.message}, using default`);
       this.selectedResolution = null;
     }
+  }
+
+  /**
+   * Select an exact video resolution label such as "480p" or "720p".
+   * @private
+   */
+  async _selectResolution(targetLabel) {
+    try {
+      await this._focusPromptForInlineOptions();
+      const resolutionButtons = await this._collectResolutionButtons();
+
+      if (resolutionButtons.length === 0) {
+        this.logger.warn(`[Worker ${this.workerId}] No resolution buttons found, using default resolution`);
+        return;
+      }
+
+      const normalizedTarget = targetLabel.trim().toLowerCase();
+      const target = resolutionButtons.find((entry) => entry.label.toLowerCase() === normalizedTarget);
+      if (!target) {
+        this.logger.warn(`[Worker ${this.workerId}] Resolution "${targetLabel}" not available, using default resolution`);
+        return;
+      }
+
+      await target.button.click();
+      await sleep(config.UI_ACTION_DELAY);
+
+      this.selectedResolution = target.label;
+      this.logger.info(`[Worker ${this.workerId}] Selected video resolution: ${this.selectedResolution}`);
+    } catch (error) {
+      this.logger.warn(`[Worker ${this.workerId}] Resolution selection failed: ${error.message}, using default`);
+      this.selectedResolution = null;
+    }
+  }
+
+  /**
+   * Focus the prompt input so Grok reveals inline duration/resolution controls.
+   * @private
+   */
+  async _focusPromptForInlineOptions() {
+    const promptInput = await this.page.$(selectors.PROMPT_INPUT);
+    if (!promptInput) {
+      return;
+    }
+
+    await promptInput.click();
+    await sleep(config.UI_ACTION_DELAY);
+  }
+
+  /**
+   * Collect visible duration buttons that match the supplied label pattern.
+   * @private
+   */
+  async _collectDurationButtons(pattern) {
+    const buttons = await this.page.$$('button');
+    const durationButtons = [];
+
+    for (const button of buttons) {
+      const isVisible = await button.isVisible().catch(() => false);
+      if (!isVisible) continue;
+
+      const ariaLabel = await button.getAttribute('aria-label').catch(() => '');
+      const text = await button.innerText().catch(() => '');
+      const label = (ariaLabel || text).trim();
+
+      if (!pattern.test(label)) {
+        continue;
+      }
+
+      durationButtons.push({
+        button,
+        duration: parseInt(label.replace(/[^\d]/g, ''), 10),
+        label,
+      });
+    }
+
+    return durationButtons;
+  }
+
+  /**
+   * Collect visible resolution buttons such as 480p and 720p.
+   * @private
+   */
+  async _collectResolutionButtons() {
+    const buttons = await this.page.$$('button');
+    const resolutionButtons = [];
+
+    for (const button of buttons) {
+      const isVisible = await button.isVisible().catch(() => false);
+      if (!isVisible) continue;
+
+      const ariaLabel = await button.getAttribute('aria-label').catch(() => '');
+      const text = await button.innerText().catch(() => '');
+      const label = (ariaLabel || text).trim();
+      const match = label.match(/^(\d+)p$/i);
+
+      if (!match) {
+        continue;
+      }
+
+      resolutionButtons.push({
+        button,
+        resolution: parseInt(match[1], 10),
+        label,
+      });
+    }
+
+    return resolutionButtons;
   }
 
   /**

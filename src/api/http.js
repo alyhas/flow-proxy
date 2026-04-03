@@ -26,21 +26,23 @@ export async function readJsonBody(req) {
   }
 }
 
-export function sendJson(res, statusCode, payload) {
+export function sendJson(res, statusCode, payload, options = {}) {
+  const { headOnly = false } = options;
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
   });
-  res.end(body);
+  res.end(headOnly ? undefined : body);
 }
 
-export function sendText(res, statusCode, text, contentType = 'text/plain; charset=utf-8') {
+export function sendText(res, statusCode, text, contentType = 'text/plain; charset=utf-8', options = {}) {
+  const { headOnly = false } = options;
   res.writeHead(statusCode, {
     'content-type': contentType,
     'content-length': Buffer.byteLength(text),
   });
-  res.end(text);
+  res.end(headOnly ? undefined : text);
 }
 
 function guessContentType(filePath) {
@@ -64,12 +66,20 @@ function guessContentType(filePath) {
   }
 }
 
-export async function sendFile(res, filePath) {
-  const content = await fs.readFile(filePath);
+export async function sendFile(res, filePath, options = {}) {
+  const { headOnly = false } = options;
+  const stats = await fs.stat(filePath);
   res.writeHead(200, {
     'content-type': guessContentType(filePath),
-    'content-length': content.length,
+    'content-length': stats.size,
   });
+
+  if (headOnly) {
+    res.end();
+    return;
+  }
+
+  const content = await fs.readFile(filePath);
   res.end(content);
 }
 

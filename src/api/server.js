@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from '../config.js';
 import { AccountManager } from '../core/accounts.js';
+import { createGenerationExecutor } from '../core/generation-executor.js';
 import { createRunService } from '../core/run-service.js';
 import { createAdmissionController } from './admission.js';
 import { requireAuth } from './auth.js';
@@ -16,6 +17,16 @@ import {
   sendText,
 } from './http.js';
 import { createJobStore, serializeJobRecord } from './job-store.js';
+import {
+  buildGenerationRequestInput,
+  normalizeImageEditRequest,
+  normalizeTextToImageRequest,
+  normalizeTextToVideoRequest,
+  normalizeVideoFromImageRequest,
+  serializeGenerationJob,
+} from './generations.js';
+import { sweepExpiredGenerationOutputs } from './output-janitor.js';
+import { readMultipartGenerationRequest, cleanupSourceFile } from './source-files.js';
 import { readApiSettings } from './settings.js';
 
 function getDefaultDeps() {
@@ -33,6 +44,19 @@ function getDefaultDeps() {
     runService: createRunService({
       config,
     }),
+    generationExecutor: createGenerationExecutor({
+      dataDir: settings.dataDir,
+      headless: settings.headless,
+      warmSessionsEnabled: settings.warmSessionsEnabled,
+      warmSessionIdleTtlMs: settings.warmSessionIdleTtlMs,
+    }),
+    scheduleBackgroundTask(task) {
+      setImmediate(() => {
+        void task().catch((error) => {
+          console.error('Background generation job failed', error);
+        });
+      });
+    },
     async listAccounts() {
       return Object.keys(await accountManager.loadAccounts());
     },
@@ -66,6 +90,28 @@ function normalizeRunRequest(body, settings, fallbackJobName) {
     jobName: body.jobName || fallbackJobName,
     parallel: String(settings.defaultParallelPerRun),
   };
+}
+
+function normalizeGenerationRequest(pathname, body, settings, options = {}) {
+  switch (pathname) {
+    case '/v1/images/generations':
+      return normalizeTextToImageRequest(body, settings);
+    case '/v1/videos/generations':
+      return normalizeTextToVideoRequest(body, settings);
+    case '/v1/images/edits':
+      return normalizeImageEditRequest(body, settings, options);
+    case '/v1/videos/from-image':
+      return normalizeVideoFromImageRequest(body, settings, options);
+    default:
+      throw createHttpError(404, 'Not found');
+  }
+}
+
+function assertGenerationApiConfigured(settings) {
+  const defaultAccountAlias = String(settings?.defaultAccountAlias || '').trim();
+  if (!defaultAccountAlias) {
+    throw createHttpError(500, 'A default account must be configured for generation endpoints (set GROK_BATCH_API_DEFAULT_ACCOUNT)');
+  }
 }
 
 async function loadJobOrThrow(jobStore, jobId) {
@@ -174,6 +220,100 @@ async function runAndPersist({
   }
 }
 
+async function handleGenerationCreateRequest(req, res, deps, pathname) {
+  assertGenerationApiConfigured(deps.settings);
+
+  const contentType = String(req.headers['content-type'] || '');
+  const acceptsMultipart = pathname === '/v1/images/edits' || pathname === '/v1/videos/from-image';
+  let body;
+  let uploadedSource = null;
+
+  if (contentType.toLowerCase().startsWith('multipart/form-data')) {
+    if (!acceptsMultipart) {
+      throw createHttpError(400, 'Multipart uploads are only supported for image-input endpoints');
+    }
+
+    const multipartRequest = await readMultipartGenerationRequest(req, {
+      dataDir: deps.settings.dataDir,
+    });
+    body = multipartRequest.body;
+    uploadedSource = multipartRequest.uploadedSource;
+  } else {
+    body = await readJsonBody(req);
+  }
+
+  let normalized;
+  try {
+    normalized = normalizeGenerationRequest(pathname, body, deps.settings, {
+      uploadedSource,
+    });
+  } catch (error) {
+    await cleanupSourceFile(uploadedSource?.filePath).catch(() => {});
+    throw createHttpError(400, error.message);
+  }
+
+  const createdJob = await deps.jobStore.create({
+    jobType: 'generation',
+    mode: normalized.mode,
+    status: 'PENDING',
+    stage: 'preparing',
+    accountAlias: normalized.accountAlias,
+    request: buildGenerationRequestInput(normalized),
+    parallelUsed: 1,
+    timing: {
+      queuedAt: new Date().toISOString(),
+    },
+  });
+
+  const pollUrl = `/v1/jobs/${createdJob.jobId}`;
+  sendJson(res, 202, serializeGenerationJob(createdJob, {
+    pollUrl,
+    output: [],
+  }));
+
+  deps.scheduleBackgroundTask(() => deps.generationExecutor.execute({
+    jobId: createdJob.jobId,
+    request: normalized,
+    jobStore: deps.jobStore,
+    settings: deps.settings,
+    admission: deps.admission,
+  }));
+}
+
+function buildRuntimePayload(deps) {
+  const runtime = deps.generationExecutor.getRuntimeStatus?.() || {
+    headless: deps.settings.headless,
+    warmSessionsEnabled: deps.settings.warmSessionsEnabled,
+    warmSessionIdleTtlMs: deps.settings.warmSessionIdleTtlMs,
+    sessions: [],
+  };
+
+  return {
+    defaultAccountAlias: deps.settings.defaultAccountAlias || null,
+    headless: runtime.headless,
+    warmSessionsEnabled: runtime.warmSessionsEnabled,
+    warmSessionIdleTtlMs: runtime.warmSessionIdleTtlMs,
+    sessions: runtime.sessions ?? [],
+  };
+}
+
+async function handleRuntimeStatusRequest(deps, res, { headOnly = false } = {}) {
+  sendJson(res, 200, buildRuntimePayload(deps), { headOnly });
+}
+
+async function handleRuntimeResetRequest(req, deps, res) {
+  const body = req.headers['content-length']
+    ? await readJsonBody(req)
+    : {};
+  const accountAlias = String(body?.accountAlias || deps.settings.defaultAccountAlias || '').trim();
+  if (!accountAlias) {
+    throw createHttpError(400, 'accountAlias is required');
+  }
+
+  await deps.generationExecutor.resetWarmSession?.(accountAlias, 'manual_reset');
+  sendJson(res, 200, buildRuntimePayload(deps));
+}
+
 async function handleLogRequest(jobStore, jobId, res) {
   const job = await loadJobOrThrow(jobStore, jobId);
 
@@ -185,13 +325,13 @@ async function handleLogRequest(jobStore, jobId, res) {
   sendText(res, 200, content);
 }
 
-async function handleFileListRequest(jobStore, jobId, res) {
+async function handleFileListRequest(jobStore, jobId, res, { headOnly = false } = {}) {
   const job = await loadJobOrThrow(jobStore, jobId);
   const files = await listJobFiles(job.downloadDir, job.jobId);
-  sendJson(res, 200, { files });
+  sendJson(res, 200, { files }, { headOnly });
 }
 
-async function handleFileDownloadRequest(jobStore, jobId, fileName, res) {
+async function handleFileDownloadRequest(jobStore, jobId, fileName, res, { headOnly = false } = {}) {
   const job = await loadJobOrThrow(jobStore, jobId);
 
   if (!job.downloadDir) {
@@ -209,7 +349,23 @@ async function handleFileDownloadRequest(jobStore, jobId, fileName, res) {
     throw createHttpError(400, 'Invalid file name');
   }
 
-  await sendFile(res, filePath);
+  await sendFile(res, filePath, { headOnly });
+}
+
+async function handleJobRequest(jobStore, jobId, res, { headOnly = false } = {}) {
+  const job = await loadJobOrThrow(jobStore, jobId);
+
+  if (job.jobType === 'generation') {
+    const liveOutput = await listJobFiles(job.downloadDir, job.jobId);
+    const output = liveOutput.length > 0 ? liveOutput : (job.output ?? []);
+    sendJson(res, 200, serializeGenerationJob(job, {
+      pollUrl: `/v1/jobs/${job.jobId}`,
+      output,
+    }), { headOnly });
+    return;
+  }
+
+  sendJson(res, 200, serializeJobRecord(job), { headOnly });
 }
 
 function sendError(res, error) {
@@ -235,26 +391,38 @@ export function createServer(overrides = {}) {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const { pathname } = url;
+      const headOnly = req.method === 'HEAD';
+      const method = headOnly ? 'GET' : req.method;
 
-      if (req.method === 'GET' && pathname === '/health') {
+      if (method === 'GET' && pathname === '/health') {
         const snapshot = deps.admission.snapshot();
         sendJson(res, 200, {
           status: 'ok',
           activeRuns: snapshot.activeRuns,
           maxActiveRunsGlobal: snapshot.maxActiveRunsGlobal,
-        });
+        }, { headOnly });
         return;
       }
 
       ensureAllowed(req, pathname, deps.settings);
 
-      if (req.method === 'GET' && pathname === '/v1/accounts') {
+      if (method === 'GET' && pathname === '/v1/accounts') {
         const accounts = await deps.listAccounts();
-        sendJson(res, 200, { accounts });
+        sendJson(res, 200, { accounts }, { headOnly });
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/v1/runs') {
+      if (method === 'GET' && pathname === '/v1/runtime') {
+        await handleRuntimeStatusRequest(deps, res, { headOnly });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/runtime/warm-sessions/reset') {
+        await handleRuntimeResetRequest(req, deps, res);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/runs') {
         const body = await readJsonBody(req);
         const result = await runAndPersist({
           body,
@@ -268,7 +436,7 @@ export function createServer(overrides = {}) {
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/v1/runs/max-extend') {
+      if (method === 'POST' && pathname === '/v1/runs/max-extend') {
         const body = await readJsonBody(req);
         const result = await runAndPersist({
           body,
@@ -282,28 +450,37 @@ export function createServer(overrides = {}) {
         return;
       }
 
+      if (method === 'POST' && [
+        '/v1/images/generations',
+        '/v1/videos/generations',
+        '/v1/images/edits',
+        '/v1/videos/from-image',
+      ].includes(pathname)) {
+        await handleGenerationCreateRequest(req, res, deps, pathname);
+        return;
+      }
+
       const fileParams = matchRoute(pathname, '/v1/jobs/:jobId/files/:name');
-      if (req.method === 'GET' && fileParams) {
-        await handleFileDownloadRequest(deps.jobStore, fileParams.jobId, fileParams.name, res);
+      if (method === 'GET' && fileParams) {
+        await handleFileDownloadRequest(deps.jobStore, fileParams.jobId, fileParams.name, res, { headOnly });
         return;
       }
 
       const filesParams = matchRoute(pathname, '/v1/jobs/:jobId/files');
-      if (req.method === 'GET' && filesParams) {
-        await handleFileListRequest(deps.jobStore, filesParams.jobId, res);
+      if (method === 'GET' && filesParams) {
+        await handleFileListRequest(deps.jobStore, filesParams.jobId, res, { headOnly });
         return;
       }
 
       const logParams = matchRoute(pathname, '/v1/jobs/:jobId/log');
-      if (req.method === 'GET' && logParams) {
+      if (method === 'GET' && logParams) {
         await handleLogRequest(deps.jobStore, logParams.jobId, res);
         return;
       }
 
       const jobParams = matchRoute(pathname, '/v1/jobs/:jobId');
-      if (req.method === 'GET' && jobParams) {
-        const job = await loadJobOrThrow(deps.jobStore, jobParams.jobId);
-        sendJson(res, 200, serializeJobRecord(job));
+      if (method === 'GET' && jobParams) {
+        await handleJobRequest(deps.jobStore, jobParams.jobId, res, { headOnly });
         return;
       }
 
@@ -316,6 +493,30 @@ export function createServer(overrides = {}) {
 
 async function startServer() {
   const deps = getDefaultDeps();
+  await sweepExpiredGenerationOutputs({
+    jobStore: deps.jobStore,
+    now: new Date(),
+  }).catch((error) => {
+    console.error('Initial output janitor sweep failed', error);
+  });
+
+  const janitorInterval = setInterval(() => {
+    void sweepExpiredGenerationOutputs({
+      jobStore: deps.jobStore,
+      now: new Date(),
+    }).catch((error) => {
+      console.error('Output janitor sweep failed', error);
+    });
+  }, deps.settings.janitorSweepIntervalMs);
+  janitorInterval.unref();
+
+  const warmSessionInterval = setInterval(() => {
+    void deps.generationExecutor.evictIdleSessions?.().catch((error) => {
+      console.error('Warm session sweep failed', error);
+    });
+  }, Math.min(deps.settings.warmSessionIdleTtlMs, 60_000));
+  warmSessionInterval.unref();
+
   const server = createServer(deps);
 
   await new Promise((resolve) => {

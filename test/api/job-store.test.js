@@ -13,16 +13,22 @@ test('job store saves and reloads job records', async () => {
   const store = createJobStore({ dataDir: dir });
 
   const job = await store.create({
-    jobType: 'run',
+    jobType: 'generation',
+    mode: 'text-to-image',
+    stage: 'preparing',
     accountAlias: 'demo',
     request: { prompt: 'x' },
+    expiresAt: '2026-04-02T00:00:00.000Z',
   });
 
   const loaded = await store.get(job.jobId);
   assert.equal(loaded.jobId, job.jobId);
   assert.equal(loaded.accountAlias, 'demo');
   assert.equal(loaded.status, 'PENDING');
-  assert.equal(loaded.jobType, 'run');
+  assert.equal(loaded.jobType, 'generation');
+  assert.equal(loaded.mode, 'text-to-image');
+  assert.equal(loaded.stage, 'preparing');
+  assert.equal(loaded.expiresAt, '2026-04-02T00:00:00.000Z');
 
   const storedPath = path.join(dir, 'jobs', `${job.jobId}.json`);
   const storedRecord = JSON.parse(await fs.readFile(storedPath, 'utf-8'));
@@ -46,17 +52,41 @@ test('job store updates persisted fields and lists jobs', async () => {
 
   const updated = await store.update(secondJob.jobId, {
     status: 'COMPLETED',
+    stage: null,
     parallelUsed: 2,
     runnerJobName: 'second-job',
     logFilePath: 'D:/logs/second.log',
     downloadDir: 'D:/downloads/second-job',
+    output: [
+      {
+        name: 'result.mp4',
+        url: '/v1/jobs/second-job/files/result.mp4',
+      },
+    ],
     summary: { successful: 1 },
+    error: {
+      code: 'job_failed',
+      message: 'boom',
+    },
+    expiresAt: '2026-04-02T00:00:00.000Z',
   });
 
   assert.equal(updated.status, 'COMPLETED');
+  assert.equal(updated.stage, null);
   assert.equal(updated.parallelUsed, 2);
   assert.equal(updated.runnerJobName, 'second-job');
+  assert.deepEqual(updated.output, [
+    {
+      name: 'result.mp4',
+      url: '/v1/jobs/second-job/files/result.mp4',
+    },
+  ]);
   assert.deepEqual(updated.summary, { successful: 1 });
+  assert.deepEqual(updated.error, {
+    code: 'job_failed',
+    message: 'boom',
+  });
+  assert.equal(updated.expiresAt, '2026-04-02T00:00:00.000Z');
 
   const listedJobs = await store.list();
   assert.equal(listedJobs.length, 2);
@@ -77,11 +107,13 @@ test('serializeJobRecord returns safe artifact URLs without raw filesystem paths
   const updated = await store.update(job.jobId, {
     logFilePath: 'D:/logs/demo.log',
     downloadDir: 'D:/downloads/demo',
+    expiresAt: '2026-04-02T00:00:00.000Z',
   });
 
   const serialized = serializeJobRecord(updated);
   assert.equal(serialized.artifacts.logUrl, `/v1/jobs/${job.jobId}/log`);
   assert.equal(serialized.artifacts.filesUrl, `/v1/jobs/${job.jobId}/files`);
+  assert.equal(serialized.expiresAt, '2026-04-02T00:00:00.000Z');
   assert.equal('logFilePath' in serialized, false);
   assert.equal('downloadDir' in serialized, false);
 });

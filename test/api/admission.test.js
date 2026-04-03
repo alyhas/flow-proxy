@@ -2,22 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdmissionController } from '../../src/api/admission.js';
 
-test('admission rejects when account already active', async () => {
+test('admission allows multiple runs on the same account until global capacity is reached', async () => {
   const gate = createAdmissionController({ maxActiveRunsGlobal: 2 });
-  const release = await gate.acquire('acct-a');
+  const releaseFirst = await gate.acquire('acct-a');
+  const releaseSecond = await gate.acquire('acct-a');
 
-  await assert.rejects(
-    () => gate.acquire('acct-a'),
-    (error) => {
-      assert.equal(error.name, 'BusyError');
-      assert.equal(error.code, 'ACCOUNT_BUSY');
-      assert.equal(error.statusCode, 409);
-      assert.match(error.message, /account.*busy/i);
-      return true;
-    },
-  );
+  assert.deepEqual(gate.snapshot(), {
+    activeAccounts: ['acct-a'],
+    activeRuns: 2,
+    maxActiveRunsGlobal: 2,
+  });
 
-  await release();
+  await releaseFirst();
+  await releaseSecond();
 });
 
 test('admission rejects when global capacity is reached', async () => {

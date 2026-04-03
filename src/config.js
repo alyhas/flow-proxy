@@ -54,6 +54,7 @@ export const config = {
 
   // Timeouts (milliseconds)
   VIDEO_GENERATION_TIMEOUT: 120000, // 120 seconds (increased for higher resolutions/durations)
+  IMAGE_GENERATION_TIMEOUT: 300000, // 5 minutes for slower blank-canvas image generations
   PAGE_LOAD_TIMEOUT: 30000,
   ELEMENT_WAIT_TIMEOUT: parseInt(process.env.ELEMENT_WAIT_TIMEOUT, 10) || 30000, // 30 seconds (configurable via env var)
   UI_ACTION_DELAY: 1000, // 1 second delay after UI actions (menu open/close, button clicks)
@@ -114,9 +115,16 @@ export const selectors = {
 
   // Prompt input (new UI uses TipTap/ProseMirror contenteditable div; old UI uses textarea/input)
   PROMPT_INPUT: '[contenteditable="true"].tiptap, [contenteditable="true"].ProseMirror, textarea[placeholder*="prompt"], input[placeholder*="prompt"], [contenteditable="true"], textarea, input[type="text"]',
+  SUBMIT_BUTTON: 'button[aria-label="Submit"], button[title="Submit"]',
+  UPLOAD_BUTTON: 'button[aria-label="Upload"], button[title="Upload"]',
+  UPLOAD_FILE_INPUT: 'input[type="file"][accept*="image"]',
+  MODE_IMAGE_BUTTON: 'button:has-text("Image")',
+  MODE_VIDEO_BUTTON: 'button:has-text("Video")',
+  ASPECT_RATIO_BUTTON: 'button[aria-label="Aspect Ratio"]',
 
   // Video generation states
   VIDEO_CONTAINER: 'video, [role="video"]',
+  IMAGE_CONTAINER: 'img',
 
   // Error detection
   CONTENT_MODERATED_MESSAGE: 'text=/try a different idea|content moderated|moderated|blocked/i',

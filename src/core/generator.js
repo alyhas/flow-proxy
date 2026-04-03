@@ -1,10 +1,27 @@
 import config, { selectors } from '../config.js';
+import { clickWithInterceptionRecovery, hideBlockingInteractionOverlays } from './ui-click.js';
 
 /**
  * Sleep utility
  */
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function normalizePromptForVerification(value, { contentEditable = false } = {}) {
+  const normalized = String(value || '')
+    .normalize('NFKC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+
+  if (!contentEditable) {
+    return normalized;
+  }
+
+  return normalized
+    .replace(/\n[ \t]*\n+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ');
 }
 
 /**
@@ -15,10 +32,15 @@ export class VideoGenerator {
    * @param {import('playwright').Page} page - Playwright page instance
    * @param {import('../utils/logger.js').Logger} logger - Logger instance
    */
-  constructor(page, logger) {
+  constructor(page, logger, runtimeHooks = {}) {
     this.page = page;
     this.logger = logger;
     this._logLabel = 'Attempt'; // Default label; overridden per generate() call
+    this.runtimeHooks = runtimeHooks;
+  }
+
+  setRuntimeHooks(runtimeHooks = {}) {
+    this.runtimeHooks = runtimeHooks;
   }
 
   /**
@@ -43,18 +65,22 @@ export class VideoGenerator {
   async generate(index, prompt, options = {}) {
     // Store label on instance so inner methods (_waitForCompletion etc.) can use it
     this._logLabel = options.logLabel || 'Attempt';
+    const runtimeHooks = options.runtimeHooks || this.runtimeHooks || {};
     let lastError = null;
     const startTime = Date.now();
 
     try {
       // Step 1: Ensure prompt is set correctly
-      await this._enterPrompt(prompt, index);
+      if (!options.skipPromptEntry) {
+        await this._enterPrompt(prompt, index);
+      }
 
       // Step 2: Click the generation button
       await this._clickGenerationButton(index);
+      await runtimeHooks.onSubmitted?.();
 
       // Step 3: Wait for video generation to complete
-      const completionResult = await this._waitForCompletion(index);
+      const completionResult = await this._waitForCompletion(index, runtimeHooks);
 
       const duration = Date.now() - startTime;
       return {
@@ -118,9 +144,17 @@ export class VideoGenerator {
       if (dismissButton) {
         const isVisible = await dismissButton.isVisible().catch(() => false);
         if (isVisible) {
-          await dismissButton.click();
+        await clickWithInterceptionRecovery({
+          page: this.page,
+          target: dismissButton,
+          logger: this.logger,
+          description: 'Announcement banner dismiss',
+        });
           this.logger.debug('Dismissed announcement banner');
-          await sleep(config.UI_ACTION_DELAY);
+          await this.page.waitForSelector(selectors.ANNOUNCEMENT_BANNER_DISMISS, {
+            state: 'detached',
+            timeout: 1000,
+          }).catch(() => null);
         }
       }
     } catch (error) {
@@ -139,16 +173,18 @@ export class VideoGenerator {
 
     const waitTimeout = Math.max(3000, config.ELEMENT_WAIT_TIMEOUT);
     await Promise.race([
+      this.page.waitForSelector(selectors.SUBMIT_BUTTON, { timeout: waitTimeout }),
       this.page.waitForSelector(selectors.MAKE_VIDEO_BUTTON, { timeout: waitTimeout }),
       this.page.waitForSelector(selectors.REDO_BUTTON, { timeout: waitTimeout }),
       this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout }),
     ]).catch(() => null);
 
+    const submitBtn = await this.page.$(selectors.SUBMIT_BUTTON);
     const makeVideoBtn = await this.page.$(selectors.MAKE_VIDEO_BUTTON);
     const redoBtn = await this.page.$(selectors.REDO_BUTTON);
 
-    let button = makeVideoBtn || redoBtn;
-    let buttonLabel = null;
+    let button = submitBtn || makeVideoBtn || redoBtn;
+    let buttonLabel = submitBtn ? 'Submit' : null;
 
     if (!button) {
       const promptResult = await this._findGenerationButtonNearPrompt(index);
@@ -220,11 +256,13 @@ export class VideoGenerator {
       throw new Error('RATE_LIMIT: Generation button is disabled');
     }
 
-    await button.click();
+    await clickWithInterceptionRecovery({
+      page: this.page,
+      target: button,
+      logger: this.logger,
+      description: 'Generation button',
+    });
     this.logger.debug(`${this._tag(index)} Clicked generation button`);
-
-    // Wait for UI to respond
-    await sleep(config.UI_ACTION_DELAY);
   }
 
   /**
@@ -318,8 +356,14 @@ export class VideoGenerator {
       await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout });
       promptInput = await this.page.$(selectors.PROMPT_INPUT);
     } catch (error) {
-      const currentPath = this.page.url().replace(/https?:\/\/[^/]+/, '');
-      throw new Error(`Prompt input not found after ${waitTimeout}ms (page: ${currentPath})`);
+      await hideBlockingInteractionOverlays(this.page, this.logger, `${this._tag(index)} Prompt wait`);
+      try {
+        await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout });
+        promptInput = await this.page.$(selectors.PROMPT_INPUT);
+      } catch {
+        const currentPath = this.page.url().replace(/https?:\/\/[^/]+/, '');
+        throw new Error(`Prompt input not found after ${waitTimeout}ms (page: ${currentPath})`);
+      }
     }
 
     if (!promptInput) {
@@ -344,14 +388,23 @@ export class VideoGenerator {
 
     // Playwright's fill() supports both native inputs and contenteditable elements.
     // Click to focus first, then fill. Fall back to pressSequentially if fill() fails.
-    await promptInput.click();
+    await clickWithInterceptionRecovery({
+      page: this.page,
+      target: promptInput,
+      logger: this.logger,
+      description: `Prompt input (${this._tag(index)})`,
+    });
     try {
       await promptInput.fill(prompt);
     } catch (fillError) {
-      this.logger.debug(`${this._tag(index)} fill() failed (${fillError.message}), falling back to pressSequentially`);
-      await this.page.keyboard.press('Control+a');
-      await this.page.keyboard.press('Backspace');
-      await promptInput.pressSequentially(prompt, { delay: 10 });
+      this.logger.debug(`${this._tag(index)} fill() failed (${fillError.message}), trying direct prompt assignment`);
+      const assignedDirectly = await this._setPromptValueDirectly(promptInput, prompt, isContentEditable);
+      if (!assignedDirectly) {
+        this.logger.debug(`${this._tag(index)} direct prompt assignment failed, falling back to pressSequentially`);
+        await this.page.keyboard.press('Control+a');
+        await this.page.keyboard.press('Backspace');
+        await promptInput.pressSequentially(prompt, { delay: 10 });
+      }
     }
 
     // Verify the value was set correctly
@@ -359,11 +412,53 @@ export class VideoGenerator {
       ? await promptInput.innerText().catch(() => '')
       : await promptInput.inputValue().catch(() => '');
 
-    if (verifyValue.trim() !== prompt.trim()) {
+    const expectedPrompt = normalizePromptForVerification(prompt, { contentEditable: isContentEditable });
+    const actualPrompt = normalizePromptForVerification(verifyValue, { contentEditable: isContentEditable });
+
+    if (actualPrompt !== expectedPrompt) {
       throw new Error(`Prompt verification failed: expected "${prompt.slice(0, 50)}..." but got "${verifyValue.slice(0, 50)}..."`);
     }
 
     this.logger.debug(`${this._tag(index)} Prompt entered and verified`);
+  }
+
+  async _setPromptValueDirectly(promptInput, prompt, isContentEditable) {
+    try {
+      await promptInput.evaluate((el, payload) => {
+        const { value, isContentEditable: editable } = payload;
+        const target = el;
+        target.focus?.();
+
+        if (editable || target.getAttribute?.('contenteditable') === 'true' || target.isContentEditable) {
+          target.textContent = value;
+          if ('innerText' in target) {
+            target.innerText = value;
+          }
+
+          const selection = window.getSelection?.();
+          if (selection && typeof document.createRange === 'function') {
+            const range = document.createRange();
+            range.selectNodeContents(target);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } else {
+          target.value = value;
+        }
+
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+      }, {
+        value: prompt,
+        isContentEditable,
+      });
+
+      return true;
+    } catch (error) {
+      this.logger.debug(`Direct prompt assignment failed: ${error.message}`);
+      return false;
+    }
   }
 
   /**
@@ -1054,11 +1149,30 @@ export class VideoGenerator {
   }
 
   /**
+   * Treat any Grok Imagine route as a valid generation surface.
+   * Blank-canvas and upload flows often stay on /imagine before Grok
+   * transitions to a post URL, so only non-Imagine routes count as drift.
+   * @param {string} currentUrl
+   * @returns {boolean}
+   * @private
+   */
+  _isImagineSurfaceUrl(currentUrl) {
+    if (!currentUrl) return false;
+
+    try {
+      const parsed = new URL(currentUrl);
+      return /^\/imagine(?:\/|$)/i.test(parsed.pathname);
+    } catch {
+      return /\/imagine(?:\/|$|\?)/i.test(currentUrl);
+    }
+  }
+
+  /**
    * Wait for video generation to complete with real-time failure detection
    */
-  async _waitForCompletion(index) {
+  async _waitForCompletion(index, runtimeHooks = {}) {
     const startTime = Date.now();
-    const checkInterval = 2000;
+    const checkInterval = 500;
     let loggedStart = false;
     let actualResolution = null; // Track if resolution was downgraded
 
@@ -1084,6 +1198,7 @@ export class VideoGenerator {
       if (generationInProgress && !loggedStart) {
         this.logger.info(`${this._tag(index)} Generation started: ${percentageProgress.percentage}%`);
         loggedStart = true;
+        await runtimeHooks.onGenerationStarted?.(percentageProgress);
       }
 
       // 1. Check for video completion - only if we saw generation start
@@ -1105,10 +1220,12 @@ export class VideoGenerator {
               }
             }
             this.logger.success(`${this._tag(index)} Video ready and verified (A/B test dismissed)`);
+            await runtimeHooks.onGenerationReady?.();
             return { success: true, actualResolution, abTestDetected: true };
           }
 
           this.logger.success(`${this._tag(index)} Video ready and verified`);
+          await runtimeHooks.onGenerationReady?.();
           return { success: true, actualResolution, abTestDetected: false };
         }
       }
@@ -1119,9 +1236,12 @@ export class VideoGenerator {
         throw new Error(`TIMEOUT: Video generation exceeded ${config.VIDEO_GENERATION_TIMEOUT / 1000}s`);
       }
 
-      // 3. Check if page drifted away from Imagine post page (e.g. error → /imagine home)
-      if (!this.page.url().includes('/imagine/post/')) {
-        const driftUrl = this.page.url();
+      // 3. Check if page drifted away from Grok Imagine entirely.
+      // Blank-page and upload flows can remain on /imagine before the run
+      // transitions to a post URL, so /imagine itself is still valid here.
+      const currentUrl = this.page.url();
+      if (!this._isImagineSurfaceUrl(currentUrl)) {
+        const driftUrl = currentUrl;
         this.logger.warn(`${this._tag(index)} Page navigated away to ${driftUrl}`);
         throw new Error(`PAGE_DRIFTED: Page navigated to ${driftUrl}`);
       }

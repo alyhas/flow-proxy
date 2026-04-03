@@ -2,6 +2,23 @@ import fs from 'fs/promises';
 import path from 'path';
 import config, { selectors } from '../config.js';
 
+function decodeDataUrlToBuffer(dataUrl) {
+  const match = /^data:([^,]*?),(.*)$/i.exec(dataUrl || '');
+  if (!match) {
+    throw new Error('Invalid data URL');
+  }
+
+  const metadata = match[1] || '';
+  const payload = match[2] || '';
+  const isBase64 = /;base64/i.test(metadata);
+
+  if (isBase64) {
+    return Buffer.from(payload, 'base64');
+  }
+
+  return Buffer.from(decodeURIComponent(payload), 'utf8');
+}
+
 /**
  * Sleep utility
  */
@@ -66,6 +83,44 @@ export class PostProcessor {
     this.jobName = options.jobName || 'unknown';
     this.downloadDirCreated = false;
     this._knownUUIDs = new Set(); // Track UUIDs seen in this session for faster dedup
+    this._existingDownloadsByUuid = null;
+    this._rememberedVideoSourceUrl = null;
+    this._lastResolvedVideoSourceWasRemembered = false;
+    this._capturedMediaSource = null;
+    this._mediaResponseListener = null;
+    this._mediaResponseTarget = null;
+    this.directSourceSettleMs = Number.isFinite(options.directSourceSettleMs)
+      ? Math.max(0, options.directSourceSettleMs)
+      : 4000;
+    this.directSourcePollMs = Number.isFinite(options.directSourcePollMs)
+      ? Math.max(0, options.directSourcePollMs)
+      : 250;
+    this._attachMediaResponseCapture();
+  }
+
+  configureRun({
+    downloadDir,
+    jobName,
+    logger,
+  } = {}) {
+    if (downloadDir) {
+      this.downloadDir = downloadDir;
+    }
+
+    if (jobName) {
+      this.jobName = jobName;
+    }
+
+    if (logger) {
+      this.logger = logger;
+    }
+
+    this.downloadDirCreated = false;
+    this._knownUUIDs = new Set();
+    this._existingDownloadsByUuid = null;
+    this._rememberedVideoSourceUrl = null;
+    this._lastResolvedVideoSourceWasRemembered = false;
+    this._capturedMediaSource = null;
   }
 
   /**
@@ -86,9 +141,6 @@ export class PostProcessor {
       downloadError: null,
       deleteError: null,
     };
-
-    // Wait before starting post-processing
-    await sleep(config.POST_GENERATION_DELAY);
 
     // Step 1: Download original video if enabled
     if (this.autoDownload) {
@@ -239,23 +291,10 @@ export class PostProcessor {
    * @private
    */
   async _performDownload(index) {
-    await this._dismissBanners();
-
     // Ensure download directory exists
     if (!this.downloadDirCreated) {
       await fs.mkdir(this.downloadDir, { recursive: true });
       this.downloadDirCreated = true;
-    }
-
-    // Find download button
-    const downloadButton = await this._findDownloadButton();
-    if (!downloadButton) {
-      return {
-        success: false,
-        filePath: null,
-        fileSize: null,
-        error: 'Download button not found',
-      };
     }
 
     // Extract video UUID for deduplication
@@ -279,32 +318,52 @@ export class PostProcessor {
       this.logger.warn(`[Attempt ${index + 1}] Duplicate detected (UUID ${uuid8} exists in ${duplicateCheck.existingFile}), saving as ${filename}`);
     }
 
+    const directDownload = await this._downloadFromVisibleSourceWithSettle(filePath, index);
+    if (directDownload.success) {
+      if (uuid8 !== 'unknown') {
+        this._rememberDownloadedUuid(uuid8, filename);
+      }
+
+      return {
+        success: true,
+        filePath,
+        fileSize: directDownload.fileSize,
+        error: null,
+        isDuplicate: duplicateCheck.isDuplicate,
+        downloadSource: directDownload.downloadSource,
+      };
+    }
+
+    if (directDownload.error) {
+      this.logger.debug(`[Attempt ${index + 1}] Direct source download unavailable, falling back to UI click: ${directDownload.error}`);
+      await sleep(Math.min(250, config.POST_GENERATION_DELAY));
+    }
+
+    await this._dismissBanners();
+
+    // Find download button only after source download is unavailable
+    const downloadButton = await this._findDownloadButton();
+    if (!downloadButton) {
+      return {
+        success: false,
+        filePath: null,
+        fileSize: null,
+        error: 'Download button not found',
+      };
+    }
+
     try {
       // Click button and wait for download (handles both same-page and new-tab downloads)
-      const download = await this._clickAndWaitForDownload(downloadButton);
+      const download = await this._clickAndWaitForDownload(downloadButton, index);
 
       // Save the download to our target path
       await download.saveAs(filePath);
-
-      // Verify download
-      const verified = await this._verifyDownload(filePath);
-      if (!verified) {
-        return {
-          success: false,
-          filePath: null,
-          fileSize: null,
-          error: 'Download verification failed - file empty or missing',
-        };
-      }
+      const fileSize = await this._statDownloadedFile(filePath, 'Download verification failed - file empty or missing');
 
       // Track this UUID as downloaded
       if (uuid8 !== 'unknown') {
-        this._knownUUIDs.add(uuid8);
+        this._rememberDownloadedUuid(uuid8, filename);
       }
-
-      // Get file size
-      const stats = await fs.stat(filePath);
-      const fileSize = this._formatFileSize(stats.size);
 
       return {
         success: true,
@@ -314,12 +373,488 @@ export class PostProcessor {
         isDuplicate: duplicateCheck.isDuplicate,
       };
     } catch (error) {
+      const recovered = await this._recoverDownloadAfterClickFailure(downloadButton, filePath, index, error);
+      if (recovered.success) {
+        if (uuid8 !== 'unknown') {
+          this._rememberDownloadedUuid(uuid8, filename);
+        }
+
+        return {
+          success: true,
+          filePath,
+          fileSize: recovered.fileSize,
+          error: null,
+          isDuplicate: duplicateCheck.isDuplicate,
+          downloadSource: recovered.downloadSource,
+        };
+      }
+
+      return {
+        success: false,
+        filePath: null,
+        fileSize: null,
+        error: recovered.error,
+      };
+    }
+  }
+
+  /**
+   * Resolve the visible video source URL from the page.
+   * @private
+   * @returns {Promise<string|null>}
+   */
+  async _resolveVideoSourceUrl() {
+    try {
+      this._lastResolvedVideoSourceWasRemembered = false;
+      const videos = typeof this.page.$$ === 'function'
+        ? await this.page.$$(selectors.VIDEO_CONTAINER).catch(() => [])
+        : [];
+
+      if (videos.length === 0 && typeof this.page.$ === 'function') {
+        const singleVideo = await this.page.$(selectors.VIDEO_CONTAINER).catch(() => null);
+        if (singleVideo) {
+          videos.push(singleVideo);
+        }
+      }
+
+      for (const video of videos) {
+        const sourceUrl = await video.evaluate((node) => {
+          const source = node.currentSrc || node.src || '';
+          if (source) {
+            return source;
+          }
+
+          const sourceChild = node.querySelector?.('source');
+          return sourceChild?.src || sourceChild?.getAttribute?.('src') || '';
+        }).catch(() => '');
+
+        if (sourceUrl) {
+          const normalized = sourceUrl.trim();
+          this.rememberVideoSource(normalized);
+          return normalized;
+        }
+      }
+
+      if (this._rememberedVideoSourceUrl) {
+        this._lastResolvedVideoSourceWasRemembered = true;
+        return this._rememberedVideoSourceUrl;
+      }
+
+      return null;
+    } catch (error) {
+      this.logger.debug(`Video source resolution failed: ${error.message}`);
+      if (this._rememberedVideoSourceUrl) {
+        this._lastResolvedVideoSourceWasRemembered = true;
+        return this._rememberedVideoSourceUrl;
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Remember the last directly accessible video source URL for reuse if the DOM rerenders.
+   * @param {string} sourceUrl
+   */
+  rememberVideoSource(sourceUrl) {
+    const normalized = typeof sourceUrl === 'string' ? sourceUrl.trim() : '';
+    if (!normalized) {
+      return;
+    }
+
+    this._rememberedVideoSourceUrl = normalized;
+  }
+
+  _attachMediaResponseCapture() {
+    if (!this.page || this._mediaResponseListener) {
+      return;
+    }
+
+    const context = typeof this.page.context === 'function' ? this.page.context() : null;
+    const target = context && typeof context.on === 'function'
+      ? context
+      : (typeof this.page.on === 'function' ? this.page : null);
+
+    if (!target) {
+      return;
+    }
+
+    this._mediaResponseListener = (response) => {
+      this._rememberMediaResponse(response).catch((error) => {
+        this.logger.debug(`Media response capture failed: ${error.message}`);
+      });
+    };
+
+    this._mediaResponseTarget = target;
+    target.on('response', this._mediaResponseListener);
+  }
+
+  _normalizeMediaIdentity(url) {
+    const value = typeof url === 'string' ? url.trim() : '';
+    if (!value) {
+      return '';
+    }
+
+    try {
+      const parsed = new URL(value);
+      return `${parsed.origin}${parsed.pathname}`.toLowerCase();
+    } catch {
+      return value.split('#')[0].split('?')[0].toLowerCase();
+    }
+  }
+
+  _matchesCapturedMediaSource(sourceUrl) {
+    const capturedUrl = this._capturedMediaSource?.url || '';
+    if (!capturedUrl || !sourceUrl) {
+      return false;
+    }
+
+    if (capturedUrl === sourceUrl) {
+      return true;
+    }
+
+    return this._normalizeMediaIdentity(capturedUrl) === this._normalizeMediaIdentity(sourceUrl);
+  }
+
+  _looksLikeVideoUrl(url) {
+    return /^https?:\/\//i.test(url || '')
+      && (
+        /imagine-public\.x\.ai/i.test(url)
+        || /\/generated\//i.test(url)
+        || /\.(mp4|webm|mov)(?:$|[?#])/i.test(url)
+      );
+  }
+
+  _selectReplayHeaders(headers = {}) {
+    const selected = {};
+    for (const [rawName, rawValue] of Object.entries(headers || {})) {
+      const name = String(rawName || '').toLowerCase();
+      const value = typeof rawValue === 'string' ? rawValue.trim() : '';
+      if (!value) {
+        continue;
+      }
+
+      if (['user-agent', 'accept', 'accept-language', 'referer', 'origin'].includes(name)) {
+        selected[name] = value;
+      }
+    }
+    return selected;
+  }
+
+  async _rememberMediaResponse(response) {
+    const url = typeof response?.url === 'function' ? response.url() : '';
+    if (!this._looksLikeVideoUrl(url)) {
+      return;
+    }
+
+    let contentType = '';
+    try {
+      const responseHeaders = typeof response?.allHeaders === 'function'
+        ? await response.allHeaders()
+        : {};
+      contentType = responseHeaders?.['content-type'] || responseHeaders?.['Content-Type'] || '';
+    } catch {
+      contentType = '';
+    }
+
+    const request = typeof response?.request === 'function' ? response.request() : null;
+    const resourceType = typeof request?.resourceType === 'function' ? request.resourceType() : '';
+
+    if (!(String(contentType).toLowerCase().startsWith('video/') || resourceType === 'media' || this._looksLikeVideoUrl(url))) {
+      return;
+    }
+
+    const requestHeaders = typeof request?.allHeaders === 'function'
+      ? await request.allHeaders().catch(() => ({}))
+      : {};
+
+    let bodyBuffer = null;
+    try {
+      if (typeof response?.body === 'function') {
+        const body = await response.body();
+        if (body && body.length) {
+          bodyBuffer = Buffer.from(body);
+        }
+      }
+    } catch (error) {
+      this.logger.debug(`Media response body capture failed: ${error.message}`);
+    }
+
+    this._capturedMediaSource = {
+      url: url.trim(),
+      requestHeaders: this._selectReplayHeaders(requestHeaders),
+      bodyBuffer,
+      capturedAt: Date.now(),
+    };
+    this.rememberVideoSource(url);
+  }
+
+  async _buildSourceRequestHeaders(sourceUrl) {
+    const context = this.page.context?.();
+    const headers = {
+      ...(this._matchesCapturedMediaSource(sourceUrl) ? this._capturedMediaSource.requestHeaders : {}),
+    };
+
+    const cookies = typeof context?.cookies === 'function'
+      ? await context.cookies(sourceUrl).catch(() => [])
+      : [];
+    const cookieHeader = cookies
+      .filter(cookie => cookie?.name)
+      .map(cookie => `${cookie.name}=${cookie.value}`)
+      .join('; ');
+
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
+
+    const pageUrl = typeof this.page.url === 'function' ? this.page.url() : '';
+    if (pageUrl && !headers.referer && !headers.Referer) {
+      headers.Referer = pageUrl;
+    }
+
+    if (pageUrl && !headers.origin && !headers.Origin) {
+      try {
+        headers.Origin = new URL(pageUrl).origin;
+      } catch {
+        // Best-effort only.
+      }
+    }
+
+    if (!headers.accept) {
+      headers.accept = 'video/mp4,*/*';
+    }
+
+    return headers;
+  }
+
+  async captureVisibleVideoSource() {
+    const sourceUrl = await this._resolveVideoSourceUrl();
+    return sourceUrl || null;
+  }
+
+  /**
+   * Download a specific source URL directly when possible.
+   * @private
+   */
+  async _downloadFromSourceUrl(sourceUrl, filePath, index, sourceHint = null) {
+    try {
+      let buffer = null;
+      let downloadSource = sourceHint || 'unknown';
+
+      if (sourceUrl.startsWith('data:')) {
+        buffer = decodeDataUrlToBuffer(sourceUrl);
+        downloadSource = sourceHint || 'data-url';
+      } else if (sourceUrl.startsWith('blob:')) {
+        const payload = await this.page.evaluate(async (url) => {
+          const response = await fetch(url);
+          if (!response.ok) {
+            throw new Error(`Blob fetch failed (${response.status})`);
+          }
+
+          const arrayBuffer = await response.arrayBuffer();
+          const bytes = new Uint8Array(arrayBuffer);
+          const chunkSize = 0x8000;
+          let binary = '';
+
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+
+          return {
+            base64: btoa(binary),
+            contentType: response.headers.get('content-type') || '',
+          };
+        }, sourceUrl);
+
+        buffer = Buffer.from(payload.base64, 'base64');
+        downloadSource = sourceHint || payload.contentType || 'blob-url';
+      } else if (/^https?:\/\//i.test(sourceUrl)) {
+        if (this._matchesCapturedMediaSource(sourceUrl) && this._capturedMediaSource.bodyBuffer?.length) {
+          buffer = Buffer.from(this._capturedMediaSource.bodyBuffer);
+          downloadSource = sourceHint || 'captured-body';
+        }
+
+        const context = this.page.context?.();
+        const request = context?.request;
+        const requestHeaders = await this._buildSourceRequestHeaders(sourceUrl);
+
+        if (!buffer && request) {
+          try {
+            const response = await request.get(sourceUrl, {
+              headers: requestHeaders,
+            });
+            if (response.ok()) {
+              buffer = Buffer.from(await response.body());
+              downloadSource = sourceHint || 'context-request';
+            } else {
+              this.logger.debug(`[Attempt ${index + 1}] Context request for source returned ${response.status()}`);
+            }
+          } catch (error) {
+            this.logger.debug(`[Attempt ${index + 1}] Context request for source failed: ${error.message}`);
+          }
+        }
+
+        if (!buffer && typeof fetch === 'function') {
+          try {
+            const response = await fetch(sourceUrl, {
+              headers: requestHeaders,
+              redirect: 'follow',
+            });
+
+            if (response.ok) {
+              buffer = Buffer.from(await response.arrayBuffer());
+              downloadSource = sourceHint || 'node-fetch';
+            } else {
+              this.logger.debug(`[Attempt ${index + 1}] Node fetch for source returned ${response.status}`);
+            }
+          } catch (error) {
+            this.logger.debug(`[Attempt ${index + 1}] Node fetch for source failed: ${error.message}`);
+          }
+        }
+
+        if (!buffer && typeof context?.newPage === 'function') {
+          let childPage = null;
+          try {
+            childPage = await context.newPage();
+            if (typeof childPage.setExtraHTTPHeaders === 'function') {
+              const extraHeaders = { ...requestHeaders };
+              delete extraHeaders.Cookie;
+              delete extraHeaders.cookie;
+              await childPage.setExtraHTTPHeaders(extraHeaders).catch(() => {});
+            }
+            const pageUrl = typeof this.page.url === 'function' ? this.page.url() : '';
+            const response = await childPage.goto(sourceUrl, {
+              referer: requestHeaders.Referer || requestHeaders.referer || pageUrl || undefined,
+              waitUntil: 'domcontentloaded',
+              timeout: config.DOWNLOAD_TIMEOUT,
+            });
+
+            if (response?.ok?.()) {
+              buffer = Buffer.from(await response.body());
+              downloadSource = sourceHint || 'context-page';
+            } else if (response) {
+              this.logger.debug(`[Attempt ${index + 1}] Context page navigation for source returned ${response.status()}`);
+            }
+          } catch (error) {
+            this.logger.debug(`[Attempt ${index + 1}] Context page navigation for source failed: ${error.message}`);
+          } finally {
+            await childPage?.close().catch(() => {});
+          }
+        }
+
+        const pageUrl = typeof this.page.url === 'function' ? this.page.url() : '';
+        const sameOriginPageFetch = (() => {
+          try {
+            return Boolean(pageUrl) && new URL(pageUrl).origin === new URL(sourceUrl).origin;
+          } catch {
+            return false;
+          }
+        })();
+
+        if (!buffer && sameOriginPageFetch) {
+          const payload = await this.page.evaluate(async (url) => {
+            const response = await fetch(url, { credentials: 'include' });
+            if (!response.ok) {
+              throw new Error(`Video source fetch failed (${response.status})`);
+            }
+
+            const arrayBuffer = await response.arrayBuffer();
+            const bytes = new Uint8Array(arrayBuffer);
+            const chunkSize = 0x8000;
+            let binary = '';
+
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+            }
+
+            return {
+              base64: btoa(binary),
+              contentType: response.headers.get('content-type') || '',
+            };
+          }, sourceUrl);
+
+          buffer = Buffer.from(payload.base64, 'base64');
+          downloadSource = sourceHint || 'page-fetch';
+        } else if (!buffer) {
+          this.logger.debug(`[Attempt ${index + 1}] Skipping page-context fetch for cross-origin source ${sourceUrl}`);
+        }
+      } else {
+        return {
+          success: false,
+          filePath: null,
+          fileSize: null,
+          error: `Unsupported video source URL: ${sourceUrl.slice(0, 64)}`,
+        };
+      }
+
+      if (!buffer || buffer.length === 0) {
+        return {
+          success: false,
+          filePath: null,
+          fileSize: null,
+          error: 'Video source download returned no data',
+        };
+      }
+
+      await fs.writeFile(filePath, buffer);
+      const fileSize = this._formatFileSize(buffer.length);
+
+      return {
+        success: true,
+        filePath,
+        fileSize,
+        error: null,
+        downloadSource,
+      };
+    } catch (error) {
       return {
         success: false,
         filePath: null,
         fileSize: null,
         error: error.message,
       };
+    }
+  }
+
+  /**
+   * Download the visible video source directly when possible.
+   * Falls back to the UI click path if no usable source is available.
+   * @private
+   */
+  async _downloadFromVisibleSource(filePath, index) {
+    const sourceUrl = await this._resolveVideoSourceUrl();
+    if (!sourceUrl) {
+      return {
+        success: false,
+        filePath: null,
+        fileSize: null,
+        error: 'Video source not available',
+      };
+    }
+
+    const sourceHint = this._lastResolvedVideoSourceWasRemembered ? 'remembered-source' : null;
+    return this._downloadFromSourceUrl(sourceUrl, filePath, index, sourceHint);
+  }
+
+  /**
+   * Give the direct source a short settle window before falling back to UI clicks.
+   * This reduces flakiness when Grok marks a video ready a moment before the media URL is stable.
+   * @private
+   */
+  async _downloadFromVisibleSourceWithSettle(filePath, index) {
+    let latestResult = null;
+    const deadline = Date.now() + this.directSourceSettleMs;
+
+    while (true) {
+      latestResult = await this._downloadFromVisibleSource(filePath, index);
+      if (latestResult?.success) {
+        return latestResult;
+      }
+
+      if (Date.now() >= deadline) {
+        return latestResult;
+      }
+
+      await sleep(this.directSourcePollMs);
     }
   }
 
@@ -372,25 +907,58 @@ export class PostProcessor {
       return { isDuplicate: false, existingFile: null };
     }
 
+    const normalizedUuid = String(uuid8).toLowerCase();
+
     // Quick check against in-memory set first
-    if (this._knownUUIDs.has(uuid8)) {
+    if (this._knownUUIDs.has(normalizedUuid)) {
       return { isDuplicate: true, existingFile: '(in current session)' };
     }
 
     try {
-      // Scan download directory for files containing this UUID
-      const files = await fs.readdir(this.downloadDir).catch(() => []);
-      for (const file of files) {
-        // Check if filename contains the UUID (but not if it's already marked as DUPLICATE)
-        if (file.includes(uuid8) && !file.startsWith('DUPLICATE_')) {
-          return { isDuplicate: true, existingFile: file };
-        }
-      }
-      return { isDuplicate: false, existingFile: null };
+      await this._primeDuplicateIndex();
+      const existingFile = this._existingDownloadsByUuid?.get(normalizedUuid) || null;
+      return {
+        isDuplicate: Boolean(existingFile),
+        existingFile,
+      };
     } catch (error) {
       // If we can't check, assume no duplicate to avoid blocking downloads
       return { isDuplicate: false, existingFile: null };
     }
+  }
+
+  async _primeDuplicateIndex() {
+    if (this._existingDownloadsByUuid) {
+      return;
+    }
+
+    const index = new Map();
+    const files = await fs.readdir(this.downloadDir).catch(() => []);
+    for (const file of files) {
+      if (file.startsWith('DUPLICATE_')) {
+        continue;
+      }
+
+      const match = file.match(/_([a-f0-9]{8})_/i);
+      if (match) {
+        index.set(match[1].toLowerCase(), file);
+      }
+    }
+
+    this._existingDownloadsByUuid = index;
+  }
+
+  _rememberDownloadedUuid(uuid8, filename) {
+    const normalizedUuid = String(uuid8 || '').toLowerCase();
+    if (!normalizedUuid || normalizedUuid === 'unknown') {
+      return;
+    }
+
+    this._knownUUIDs.add(normalizedUuid);
+    if (!this._existingDownloadsByUuid) {
+      this._existingDownloadsByUuid = new Map();
+    }
+    this._existingDownloadsByUuid.set(normalizedUuid, filename);
   }
 
   /**
@@ -452,15 +1020,246 @@ export class PostProcessor {
   }
 
   /**
+   * Whether a download click failure looks like an overlay intercept.
+   * @private
+   * @param {unknown} error
+   * @returns {boolean}
+   */
+  _isPointerInterceptError(error) {
+    const message = error?.message || String(error || '');
+    return /intercepts pointer events|another element would receive|is not receiving pointer events/i.test(message);
+  }
+
+  /**
+   * Whether a click failure indicates the element was detached and needs reacquiring.
+   * @private
+   * @param {unknown} error
+   * @returns {boolean}
+   */
+  _isDetachedElementError(error) {
+    const message = error?.message || String(error || '');
+    return /not attached to the DOM/i.test(message);
+  }
+
+  /**
+   * Best-effort removal of overlays that can sit above the current files rail.
+   * @private
+   * @param {number} index
+   * @returns {Promise<number>}
+   */
+  async _hideBlockingDownloadOverlays(index) {
+    try {
+      await this.page.keyboard?.press?.('Escape');
+    } catch {
+      // Best-effort only.
+    }
+
+    try {
+      const hiddenCount = await this.page.evaluate((overlaySelectors) => {
+        const hidden = new Set();
+
+        for (const selector of overlaySelectors) {
+          for (const element of document.querySelectorAll(selector)) {
+            if (!(element instanceof HTMLElement) || hidden.has(element)) {
+              continue;
+            }
+
+            element.style.setProperty('pointer-events', 'none', 'important');
+            element.style.setProperty('visibility', 'hidden', 'important');
+            element.style.setProperty('opacity', '0', 'important');
+            hidden.add(element);
+          }
+        }
+
+        return hidden.size;
+      }, [
+        '[class*="current-files"]',
+        '[class*="left-0"][class*="bottom-0"][class*="z-10"]',
+      ]);
+
+      if (hiddenCount > 0) {
+        this.logger.warn(`[Attempt ${index + 1}] Hid ${hiddenCount} blocking overlay(s) before download retry`);
+      }
+
+      return hiddenCount;
+    } catch (error) {
+      this.logger.debug(`[Attempt ${index + 1}] Overlay hide step failed: ${error.message}`);
+      return 0;
+    }
+  }
+
+  /**
+   * Click a download control with recovery when Grok overlays intercept pointer events.
+   * @private
+   * @param {import('playwright').ElementHandle} button
+   * @param {number} index
+   * @returns {Promise<'normal'|'force'|'dom'>}
+   */
+  async _clickDownloadButton(button, index) {
+    try {
+      await button.click({ timeout: 5000 });
+      return 'normal';
+    } catch (error) {
+      if (!this._isPointerInterceptError(error)) {
+        throw error;
+      }
+
+      this.logger.warn(`[Attempt ${index + 1}] Download click blocked by overlay, retrying with bypass`);
+      await this._hideBlockingDownloadOverlays(index);
+
+      try {
+        await button.click({ force: true, timeout: 3000 });
+        return 'force';
+      } catch {
+        this.logger.warn(`[Attempt ${index + 1}] Forced download click failed, retrying with DOM click`);
+
+        await button.evaluate((element) => {
+          if (typeof element.scrollIntoView === 'function') {
+            element.scrollIntoView({ block: 'center', inline: 'center' });
+          }
+
+          element.click();
+        });
+
+        return 'dom';
+      }
+    }
+  }
+
+  /**
+   * Try to resolve a downloadable URL from the download control itself.
+   * @private
+   * @param {import('playwright').ElementHandle} button
+   * @returns {Promise<string|null>}
+   */
+  async _resolveDownloadControlUrl(button) {
+    try {
+      const url = await button.evaluate((node) => {
+        const pick = (...values) => values.find((value) => typeof value === 'string' && value.trim())?.trim() || '';
+        const read = (element, name) => {
+          if (!element || typeof element.getAttribute !== 'function') {
+            return '';
+          }
+          return element.getAttribute(name) || '';
+        };
+        const parseDownloadUrl = (value) => {
+          const match = /^([^:]+):([^:]+):(.+)$/.exec(value || '');
+          return match ? match[3].trim() : '';
+        };
+
+        const anchor = node.closest?.('a[href]') || node.querySelector?.('a[href]') || node.parentElement?.closest?.('a[href]') || null;
+        return pick(
+          node.href,
+          read(node, 'href'),
+          read(node, 'data-href'),
+          parseDownloadUrl(read(node, 'downloadurl')),
+          anchor?.href,
+          read(anchor, 'href'),
+          read(anchor, 'data-href'),
+          parseDownloadUrl(read(anchor, 'downloadurl')),
+        ) || null;
+      });
+
+      return url ? url.trim() : null;
+    } catch (error) {
+      this.logger.debug(`Download control URL resolution failed: ${error.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Recover from click paths that never emit a browser download event.
+   * @private
+   * @param {import('playwright').ElementHandle} button
+   * @param {string} filePath
+   * @param {number} index
+   * @param {Error} error
+   * @returns {Promise<{success:boolean,filePath:string|null,fileSize:string|null,error:string|null,downloadSource?:string}>}
+   */
+  async _recoverDownloadAfterClickFailure(button, filePath, index, error) {
+    const originalError = error?.message || String(error || '');
+    const wasTimeout = /waiting for event "download"/i.test(originalError);
+    const wasDetached = this._isDetachedElementError(error);
+    const wasCapturedMedia = error?.code === 'captured_media_available';
+
+    if (!wasTimeout && !wasDetached && !wasCapturedMedia) {
+      return {
+        success: false,
+        filePath: null,
+        fileSize: null,
+        error: originalError,
+      };
+    }
+
+    let recoveryButton = button;
+    if (wasTimeout) {
+      this.logger.warn(`[Attempt ${index + 1}] Download event never fired, trying direct URL recovery`);
+    }
+    if (wasCapturedMedia) {
+      this.logger.warn(`[Attempt ${index + 1}] Fresh media response captured after click, switching to direct media recovery`);
+    }
+
+    if (wasDetached) {
+      this.logger.warn(`[Attempt ${index + 1}] Download control detached, reacquiring a fresh button`);
+      const freshButton = await this._findDownloadButton();
+      if (freshButton) {
+        recoveryButton = freshButton;
+      }
+    }
+
+    if (this._capturedMediaSource?.url) {
+      const capturedDownload = await this._downloadFromSourceUrl(
+        this._capturedMediaSource.url,
+        filePath,
+        index,
+        'captured-media',
+      );
+      if (capturedDownload.success) {
+        return capturedDownload;
+      }
+
+      if (capturedDownload.error) {
+        this.logger.debug(`[Attempt ${index + 1}] Captured media recovery failed: ${capturedDownload.error}`);
+      }
+    }
+
+    const controlUrl = await this._resolveDownloadControlUrl(recoveryButton);
+    if (controlUrl) {
+      const controlDownload = await this._downloadFromSourceUrl(controlUrl, filePath, index, 'button-href');
+      if (controlDownload.success) {
+        return controlDownload;
+      }
+
+      if (controlDownload.error) {
+        this.logger.debug(`[Attempt ${index + 1}] Download control URL recovery failed: ${controlDownload.error}`);
+      }
+    }
+
+    const visibleSourceDownload = await this._downloadFromVisibleSourceWithSettle(filePath, index);
+    if (visibleSourceDownload.success) {
+      return visibleSourceDownload;
+    }
+
+    return {
+      success: false,
+      filePath: null,
+      fileSize: null,
+      error: visibleSourceDownload.error ? `${originalError} | visible source recovery failed: ${visibleSourceDownload.error}` : originalError,
+    };
+  }
+
+  /**
    * Click a download button and wait for the download, handling both same-page
    * downloads and new-tab downloads (Grok may use either).
    * @private
    * @param {import('playwright').ElementHandle} button - The download button to click
+   * @param {number} index - Retry index for logging
    * @returns {Promise<import('playwright').Download>} The Playwright Download object
    */
-  async _clickAndWaitForDownload(button) {
+  async _clickAndWaitForDownload(button, index = 0) {
     const context = this.page.context();
     let newPage = null;
+    const clickStartedAt = Date.now();
 
     // Set up both listeners BEFORE clicking so we don't miss events
     const samePagePromise = this.page.waitForEvent('download', { timeout: config.DOWNLOAD_TIMEOUT })
@@ -472,18 +1271,29 @@ export class PostProcessor {
         const download = await page.waitForEvent('download', { timeout: config.DOWNLOAD_TIMEOUT });
         return { download, source: 'new-tab' };
       });
+    const capturedMediaPromise = this._waitForFreshCapturedMediaAfter(
+      clickStartedAt,
+      Math.min(config.DOWNLOAD_TIMEOUT, 8000),
+    ).then(captured => ({ captured, source: 'captured-media' }));
 
     // Suppress unhandled rejections on the losing race promise
     samePagePromise.catch(() => {});
     newTabPromise.catch(() => {});
+    capturedMediaPromise.catch(() => {});
 
-    // Click the download button
-    await button.click();
+    const clickStrategy = await this._clickDownloadButton(button, index);
 
     try {
       // Race: whichever download path fires first wins
-      const result = await Promise.race([samePagePromise, newTabPromise]);
-      this.logger.debug(`Download initiated via ${result.source}`);
+      const result = await Promise.race([samePagePromise, newTabPromise, capturedMediaPromise]);
+      if (result.captured) {
+        const capturedError = new Error('Captured media source available without browser download event');
+        capturedError.code = 'captured_media_available';
+        capturedError.capturedMedia = result.captured;
+        throw capturedError;
+      }
+
+      this.logger.debug(`Download initiated via ${result.source} using ${clickStrategy} click`);
       return result.download;
     } finally {
       // Always close the extra tab if one was opened
@@ -491,6 +1301,21 @@ export class PostProcessor {
         await newPage.close().catch(() => {});
       }
     }
+  }
+
+  async _waitForFreshCapturedMediaAfter(afterTimestamp, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      const captured = this._capturedMediaSource;
+      if (captured?.url && Number.isFinite(captured.capturedAt) && captured.capturedAt >= afterTimestamp) {
+        return captured;
+      }
+
+      await sleep(Math.min(this.directSourcePollMs, 200));
+    }
+
+    throw new Error('Timed out waiting for a fresh captured media response');
   }
 
   /**
@@ -625,6 +1450,23 @@ export class PostProcessor {
       return stats.size > 0;
     } catch (error) {
       return false;
+    }
+  }
+
+  async _statDownloadedFile(filePath, emptyFileMessage) {
+    try {
+      const stats = await fs.stat(filePath);
+      if (stats.size <= 0) {
+        throw new Error(emptyFileMessage);
+      }
+
+      return this._formatFileSize(stats.size);
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
+
+      throw new Error(emptyFileMessage);
     }
   }
 
@@ -897,17 +1739,6 @@ export class PostProcessor {
       this.downloadDirCreated = true;
     }
 
-    // Find download button
-    const downloadButton = await this._findDownloadButton();
-    if (!downloadButton) {
-      return {
-        success: false,
-        filePath: null,
-        fileSize: null,
-        error: 'Download button not found for HD video',
-      };
-    }
-
     // Generate HD filename from original path or create new one with UUID
     let hdFilename;
     let uuid8ForTracking = null; // Track UUID for standalone HD downloads
@@ -943,32 +1774,51 @@ export class PostProcessor {
     }
     const hdFilePath = path.join(this.downloadDir, hdFilename);
 
+    const directDownload = await this._downloadFromVisibleSource(hdFilePath, index);
+    if (directDownload.success) {
+      if (uuid8ForTracking) {
+        this._rememberDownloadedUuid(uuid8ForTracking, hdFilename);
+      }
+
+      return {
+        success: true,
+        filePath: hdFilePath,
+        fileSize: directDownload.fileSize,
+        error: null,
+        downloadSource: directDownload.downloadSource,
+      };
+    }
+
+    if (directDownload.error) {
+      this.logger.debug(`[Attempt ${index + 1}] Direct HD source download unavailable, falling back to UI click: ${directDownload.error}`);
+      await sleep(Math.min(250, config.POST_GENERATION_DELAY));
+    }
+
+    await this._dismissBanners();
+
+    // Find download button only after source download is unavailable
+    const downloadButton = await this._findDownloadButton();
+    if (!downloadButton) {
+      return {
+        success: false,
+        filePath: null,
+        fileSize: null,
+        error: 'Download button not found for HD video',
+      };
+    }
+
     try {
       // Click button and wait for download (handles both same-page and new-tab downloads)
-      const download = await this._clickAndWaitForDownload(downloadButton);
+      const download = await this._clickAndWaitForDownload(downloadButton, index);
 
       // Save the download to our target path
       await download.saveAs(hdFilePath);
-
-      // Verify download
-      const verified = await this._verifyDownload(hdFilePath);
-      if (!verified) {
-        return {
-          success: false,
-          filePath: null,
-          fileSize: null,
-          error: 'HD download verification failed - file empty or missing',
-        };
-      }
+      const fileSize = await this._statDownloadedFile(hdFilePath, 'HD download verification failed - file empty or missing');
 
       // Track UUID for standalone HD downloads (no original path)
       if (uuid8ForTracking) {
-        this._knownUUIDs.add(uuid8ForTracking);
+        this._rememberDownloadedUuid(uuid8ForTracking, hdFilename);
       }
-
-      // Get file size
-      const stats = await fs.stat(hdFilePath);
-      const fileSize = this._formatFileSize(stats.size);
 
       return {
         success: true,
@@ -977,11 +1827,26 @@ export class PostProcessor {
         error: null,
       };
     } catch (error) {
+      const recovered = await this._recoverDownloadAfterClickFailure(downloadButton, hdFilePath, index, error);
+      if (recovered.success) {
+        if (uuid8ForTracking) {
+          this._rememberDownloadedUuid(uuid8ForTracking, hdFilename);
+        }
+
+        return {
+          success: true,
+          filePath: hdFilePath,
+          fileSize: recovered.fileSize,
+          error: null,
+          downloadSource: recovered.downloadSource,
+        };
+      }
+
       return {
         success: false,
         filePath: null,
         fileSize: null,
-        error: error.message,
+        error: recovered.error,
       };
     }
   }
