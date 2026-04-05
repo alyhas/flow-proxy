@@ -79,3 +79,36 @@ test('clickWithInterceptionRecovery hides overlays and retries with force click'
     globalThis.HTMLElement = originalHTMLElement;
   }
 });
+
+test('clickWithInterceptionRecovery also hides OneTrust consent overlays before retrying', async () => {
+  const seenSelectors = [];
+  const target = {
+    async click(options = {}) {
+      if (!options.force) {
+        throw new Error('elementHandle.click: <div id="onetrust-button-group"> intercepts pointer events');
+      }
+    },
+    async evaluate() {},
+  };
+
+  const page = {
+    keyboard: {
+      async press() {},
+    },
+    async evaluate(callback, selectors) {
+      seenSelectors.push(...selectors);
+      return 1;
+    },
+  };
+
+  const result = await clickWithInterceptionRecovery({
+    page,
+    target,
+    logger: null,
+    description: 'Generation button',
+  });
+
+  assert.equal(result, 'force');
+  assert.ok(seenSelectors.includes('#onetrust-consent-sdk'));
+  assert.ok(seenSelectors.includes('#onetrust-button-group'));
+});

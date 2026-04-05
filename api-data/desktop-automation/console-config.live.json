@@ -1,0 +1,24 @@
+{
+  "proxy": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "defaultAccountAlias": "local-smoke",
+    "defaultParallelPerRun": 2,
+    "maxActiveRunsGlobal": 1,
+    "outputRetentionHours": 24,
+    "janitorSweepIntervalMs": 300000,
+    "dataDir": "D:\\proxy\\candidates\\imagine-batch-runner\\.worktrees\\grok-rest-api\\api-data"
+  },
+  "tunnel": {
+    "cloudflaredPath": "C:\\Program Files (x86)\\cloudflared\\cloudflared.exe",
+    "tunnelName": "",
+    "tunnelId": "79b17145-d01f-4f16-874e-d677de63b267",
+    "hostname": "api.ycjgt.com",
+    "configPath": "C:\\Users\\r\\.cloudflared\\config.yml",
+    "credentialsFile": "C:\\Users\\r\\.cloudflared\\79b17145-d01f-4f16-874e-d677de63b267.json",
+    "certPath": "C:\\Users\\r\\.cloudflared\\cert.pem"
+  },
+  "app": {
+    "refreshIntervalMs": 4000
+  }
+}

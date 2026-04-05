@@ -299,6 +299,290 @@ test('_clickGenerationButton uses the prompt submit button when the video UI exp
   assert.equal(submitButton.state.clickCalls, 1);
 });
 
+test('_clickGenerationButton prefers an explicit make video button over a generic submit button', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const makeVideoButton = createButtonElement({ ariaLabel: 'Make video' });
+  const submitButton = createButtonElement({ ariaLabel: 'Submit' });
+
+  const page = {
+    async waitForSelector(selector) {
+      return Boolean(selector);
+    },
+    async $(selector) {
+      if (selector === 'button[aria-label*="make video" i], button[aria-label*="generate video" i], button[aria-label*="create video" i], button:has-text("Make video"), button:has-text("make video"), button:has-text("Create video"), button:has-text("create video"), button[title*="make video" i], button[title*="generate video" i], button[title*="create video" i]') {
+        return makeVideoButton;
+      }
+
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return submitButton;
+      }
+
+      return null;
+    },
+    async $$() {
+      return [];
+    },
+  };
+
+  const generator = new VideoGenerator(page, { debug() {} });
+  generator._dismissBanners = async () => {};
+  generator._findGenerationButtonNearPrompt = async () => ({ element: null, label: null });
+
+  await generator._clickGenerationButton(0);
+
+  assert.equal(makeVideoButton.state.clickCalls, 1);
+  assert.equal(submitButton.state.clickCalls, 0);
+});
+
+test('_clickGenerationButton prefers the query-bar submit button over a disabled global submit button', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const globalSubmitButton = createButtonElement({ ariaLabel: 'Submit', disabled: true });
+  const queryBarSubmitButton = createButtonElement({ ariaLabel: 'Submit' });
+
+  const page = {
+    async waitForSelector(selector) {
+      return Boolean(selector);
+    },
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return {
+          async $$(innerSelector) {
+            if (
+              innerSelector === 'button[aria-label="Submit"], button[title="Submit"]'
+              || innerSelector === 'button, [role="button"], [role="menuitem"], [role="radio"]'
+            ) {
+              return [queryBarSubmitButton];
+            }
+            return [];
+          },
+        };
+      }
+
+      if (selector === 'button[aria-label*="make video" i], button[aria-label*="generate video" i], button[aria-label*="create video" i], button:has-text("Make video"), button:has-text("make video"), button:has-text("Create video"), button:has-text("create video"), button[title*="make video" i], button[title*="generate video" i], button[title*="create video" i]') {
+        return null;
+      }
+
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return globalSubmitButton;
+      }
+
+      return null;
+    },
+    async $$(selector) {
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return [globalSubmitButton, queryBarSubmitButton];
+      }
+      return [];
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+
+  await generator._clickGenerationButton(0);
+
+  assert.equal(queryBarSubmitButton.state.clickCalls, 1);
+  assert.equal(globalSubmitButton.state.clickCalls, 0);
+});
+
+test('_clickGenerationButton prefers a prompt-adjacent composer button over a page-wide submit-like fallback', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const globalSubmitButton = createButtonElement({ ariaLabel: 'Submit' });
+  const composerButton = createButtonElement({ ariaLabel: 'Make video' });
+
+  const page = {
+    async waitForSelector(selector) {
+      return Boolean(selector);
+    },
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return {
+          async $$(innerSelector) {
+            if (
+              innerSelector === 'button[aria-label="Submit"], button[title="Submit"]'
+              || innerSelector === 'button[aria-label*="make video" i], button[aria-label*="generate video" i], button[aria-label*="create video" i], button:has-text("Make video"), button:has-text("make video"), button:has-text("Create video"), button:has-text("create video"), button[title*="make video" i], button[title*="generate video" i], button[title*="create video" i]'
+            ) {
+              return [];
+            }
+            return [];
+          },
+        };
+      }
+
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return globalSubmitButton;
+      }
+
+      return null;
+    },
+    async $$(selector) {
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return [globalSubmitButton];
+      }
+      return [];
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+  generator._findGenerationButtonNearPrompt = async () => ({ element: composerButton, label: 'Make video' });
+
+  await generator._clickGenerationButton(0);
+
+  assert.equal(composerButton.state.clickCalls, 1);
+  assert.equal(globalSubmitButton.state.clickCalls, 0);
+});
+
+test('_clickGenerationButton waits briefly for the query-bar submit button to become enabled', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const submitButton = createButtonElement({ ariaLabel: 'Submit' });
+  let disabledChecks = 0;
+  submitButton.isDisabled = async () => {
+    disabledChecks += 1;
+    return disabledChecks < 3;
+  };
+
+  const page = {
+    async waitForSelector(selector) {
+      return Boolean(selector);
+    },
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return {
+          async $$(innerSelector) {
+            if (innerSelector === 'button[aria-label="Submit"], button[title="Submit"]') {
+              return [submitButton];
+            }
+            return [];
+          },
+        };
+      }
+      return null;
+    },
+    async $$() {
+      return [];
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+  generator._detectRateLimit = async () => ({ detected: false, message: null });
+
+  await generator._clickGenerationButton(0);
+
+  assert.equal(submitButton.state.clickCalls, 1);
+  assert.ok(disabledChecks >= 3);
+});
+
+test('_clickGenerationButton only labels a disabled button as rate limit when rate-limit UI is present', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const submitButton = createButtonElement({ ariaLabel: 'Submit', disabled: true });
+  const page = {
+    async waitForSelector(selector) {
+      return Boolean(selector);
+    },
+    async $(selector) {
+      if (selector === 'button[aria-label="Submit"], button[title="Submit"]') {
+        return submitButton;
+      }
+      return null;
+    },
+    async $$() {
+      return [];
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+  generator._detectRateLimit = async () => ({ detected: false, message: null });
+
+  await assert.rejects(
+    () => generator._clickGenerationButton(0),
+    /SUBMIT_BLOCKED: Generation button stayed disabled/,
+  );
+});
+
+test('_findGenerationButtonNearPrompt prefers the query-bar composer over a global contenteditable field', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const searchPrompt = {
+    async evaluateHandle(callback) {
+      return {
+        asElement() {
+          return {
+            async $$() {
+              return [createButtonElement({ text: 'Search' })];
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const queryBarSubmitButton = createButtonElement({ ariaLabel: 'Make video' });
+  const queryBarPrompt = {
+    async evaluateHandle(callback) {
+      return {
+        asElement() {
+          return {
+            async $$() {
+              return [queryBarSubmitButton];
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const page = {
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return {
+          async $$(innerSelector) {
+            if (innerSelector === '[contenteditable="true"].tiptap, [contenteditable="true"].ProseMirror, textarea[placeholder*="prompt"], input[placeholder*="prompt"], [contenteditable="true"], textarea, input[type="text"]') {
+              return [queryBarPrompt];
+            }
+
+            return [];
+          },
+        };
+      }
+
+      if (selector === '[contenteditable="true"].tiptap, [contenteditable="true"].ProseMirror, textarea[placeholder*="prompt"], input[placeholder*="prompt"], [contenteditable="true"], textarea, input[type="text"]') {
+        return searchPrompt;
+      }
+
+      return null;
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+
+  const result = await generator._findGenerationButtonNearPrompt(0);
+  assert.equal(result.element, queryBarSubmitButton);
+});
+
 test('generate skips duplicate prompt entry when skipPromptEntry is enabled', async () => {
   const { VideoGenerator } = await loadGeneratorModule();
 
@@ -313,6 +597,7 @@ test('generate skips duplicate prompt entry when skipPromptEntry is enabled', as
     enterPromptCalls += 1;
   };
   generator._clickGenerationButton = async () => {};
+  generator._waitForSubmissionAcknowledgement = async () => {};
   generator._waitForCompletion = async () => ({ actualResolution: null, abTestDetected: false });
 
   const result = await generator.generate(0, 'soft breeze', {
@@ -321,6 +606,95 @@ test('generate skips duplicate prompt entry when skipPromptEntry is enabled', as
 
   assert.equal(enterPromptCalls, 0);
   assert.equal(result.success, true);
+});
+
+test('generate records submission only after Grok acknowledgement', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const page = {};
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    error() {},
+  });
+
+  const sequence = [];
+  generator._clickGenerationButton = async () => {
+    sequence.push('clicked');
+  };
+  generator._waitForSubmissionAcknowledgement = async () => {
+    sequence.push('acknowledged');
+  };
+  generator._waitForCompletion = async () => ({ actualResolution: null, abTestDetected: false });
+
+  await generator.generate(0, 'soft breeze', {
+    skipPromptEntry: true,
+    runtimeHooks: {
+      onSubmitted: async () => {
+        sequence.push('submitted');
+      },
+    },
+  });
+
+  assert.deepEqual(sequence, ['clicked', 'acknowledged', 'submitted']);
+});
+
+test('_waitForCompletion treats a new /imagine/post route as generation start even without visible progress', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  const originalSetTimeout = globalThis.setTimeout;
+  let urlIndex = 0;
+  const urls = [
+    'https://grok.com/imagine',
+    'https://grok.com/imagine/post/abc-123',
+    'https://grok.com/imagine/post/abc-123',
+  ];
+  let generationStartedCalls = 0;
+
+  globalThis.setTimeout = (callback) => {
+    callback();
+    return 0;
+  };
+
+  try {
+    const page = {
+      async $() {
+        return {};
+      },
+      url() {
+        const value = urls[Math.min(urlIndex, urls.length - 1)];
+        urlIndex += 1;
+        return value;
+      },
+    };
+
+    const generator = new VideoGenerator(page, {
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      success() {},
+    });
+
+    generator._detectProgressPercentage = async () => ({ detected: false, percentage: null, text: null });
+    generator._detectResolutionDowngrade = async () => ({ detected: false, actualResolution: null, message: null });
+    generator._verifyVideoPlayable = async () => urlIndex >= 2;
+    generator._detectABTest = async () => ({ detected: false, videoCount: 1 });
+    generator._detectRateLimit = async () => ({ detected: false, message: null });
+    generator._detectContentModeration = async () => ({ detected: false, message: null });
+    generator._detectNetworkError = async () => ({ detected: false, message: null });
+    generator._detectGenerationError = async () => ({ detected: false, message: null });
+
+    const result = await generator._waitForCompletion(0, {
+      onGenerationStarted: async () => {
+        generationStartedCalls += 1;
+      },
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(generationStartedCalls, 1);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
 });
 
 test('_enterPrompt accepts contenteditable whitespace normalization for structured prompts', async () => {
@@ -433,4 +807,75 @@ test('_enterPrompt retries after the prompt is temporarily blocked by an overlay
   await assert.doesNotReject(() => generator._enterPrompt('retry prompt', 0));
   assert.equal(waitCalls, 2);
   assert.equal(hideCalls, 1);
+});
+
+test('_enterPrompt retries with direct assignment when verification is still empty after fill', async () => {
+  const { VideoGenerator } = await loadGeneratorModule();
+
+  let currentValue = '';
+  let fillCalls = 0;
+  const promptInput = {
+    async evaluate(callback, value) {
+      const node = {
+        getAttribute(name) {
+          if (name === 'contenteditable') {
+            return null;
+          }
+          return null;
+        },
+        value: currentValue,
+        innerText: currentValue,
+        textContent: currentValue,
+        dispatchEvent() {
+          return true;
+        },
+      };
+
+      const result = callback(node, value);
+      currentValue = node.value ?? node.innerText ?? node.textContent ?? currentValue;
+      return result;
+    },
+    async innerText() {
+      return currentValue;
+    },
+    async inputValue() {
+      return currentValue;
+    },
+    async click() {},
+    async fill() {
+      fillCalls += 1;
+      return undefined;
+    },
+    async pressSequentially(value) {
+      currentValue = value;
+    },
+    async isVisible() {
+      return true;
+    },
+  };
+
+  const page = {
+    async $() {
+      return promptInput;
+    },
+    async $$() {
+      return [promptInput];
+    },
+    keyboard: {
+      async press() {},
+    },
+    url() {
+      return 'https://grok.com/imagine';
+    },
+  };
+
+  const generator = new VideoGenerator(page, {
+    debug() {},
+    info() {},
+    warn() {},
+  });
+
+  await assert.doesNotReject(() => generator._enterPrompt('retry prompt', 0));
+  assert.equal(fillCalls, 1);
+  assert.equal(currentValue, 'retry prompt');
 });

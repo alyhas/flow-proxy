@@ -52,6 +52,70 @@ export class VideoGenerator {
     return `[${this._logLabel} ${index + 1}]`;
   }
 
+  async _getVisiblePromptInput() {
+    const queryBar = typeof this.page.$ === 'function'
+      ? await this.page.$('.query-bar').catch(() => null)
+      : null;
+    if (queryBar) {
+      let scopedInputs = [];
+      if (typeof queryBar.$$ === 'function') {
+        scopedInputs = await queryBar.$$(selectors.PROMPT_INPUT).catch(() => []);
+      }
+      if (scopedInputs.length === 0 && typeof queryBar.$ === 'function') {
+        const input = await queryBar.$(selectors.PROMPT_INPUT).catch(() => null);
+        if (input) {
+          scopedInputs = [input];
+        }
+      }
+
+      for (const input of scopedInputs) {
+        const isVisible = typeof input.isVisible === 'function'
+          ? await input.isVisible().catch(() => true)
+          : true;
+        if (isVisible) {
+          return input;
+        }
+      }
+    }
+
+    let promptInputs = [];
+    if (typeof this.page.$$ === 'function') {
+      promptInputs = await this.page.$$(selectors.PROMPT_INPUT).catch(() => []);
+    }
+    if (promptInputs.length === 0 && typeof this.page.$ === 'function') {
+      const input = await this.page.$(selectors.PROMPT_INPUT).catch(() => null);
+      if (input) {
+        promptInputs = [input];
+      }
+    }
+
+    for (const input of promptInputs) {
+      const isVisible = typeof input.isVisible === 'function'
+        ? await input.isVisible().catch(() => true)
+        : true;
+      if (isVisible) {
+        return input;
+      }
+    }
+
+    return null;
+  }
+
+  async _waitForVisiblePromptInput(timeoutMs) {
+    const startedAt = Date.now();
+
+    while (Date.now() - startedAt < timeoutMs) {
+      const promptInput = await this._getVisiblePromptInput();
+      if (promptInput) {
+        return promptInput;
+      }
+
+      await sleep(100);
+    }
+
+    return null;
+  }
+
   /**
    * Generate a single video from the current permalink (single attempt)
    * Returns: { success, rateLimited, attempted, error }
@@ -75,8 +139,9 @@ export class VideoGenerator {
         await this._enterPrompt(prompt, index);
       }
 
-      // Step 2: Click the generation button
+      // Step 2: Click the generation button and confirm Grok actually accepted the run
       await this._clickGenerationButton(index);
+      await this._waitForSubmissionAcknowledgement(index);
       await runtimeHooks.onSubmitted?.();
 
       // Step 3: Wait for video generation to complete
@@ -176,15 +241,14 @@ export class VideoGenerator {
       this.page.waitForSelector(selectors.SUBMIT_BUTTON, { timeout: waitTimeout }),
       this.page.waitForSelector(selectors.MAKE_VIDEO_BUTTON, { timeout: waitTimeout }),
       this.page.waitForSelector(selectors.REDO_BUTTON, { timeout: waitTimeout }),
-      this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout }),
     ]).catch(() => null);
 
-    const submitBtn = await this.page.$(selectors.SUBMIT_BUTTON);
-    const makeVideoBtn = await this.page.$(selectors.MAKE_VIDEO_BUTTON);
-    const redoBtn = await this.page.$(selectors.REDO_BUTTON);
+    const submitBtn = await this._getVisibleGenerationButton(selectors.SUBMIT_BUTTON, { queryBarOnly: true });
+    const makeVideoBtn = await this._getVisibleGenerationButton(selectors.MAKE_VIDEO_BUTTON, { queryBarOnly: true });
+    const redoBtn = await this._getVisibleGenerationButton(selectors.REDO_BUTTON, { queryBarOnly: true });
 
-    let button = submitBtn || makeVideoBtn || redoBtn;
-    let buttonLabel = submitBtn ? 'Submit' : null;
+    let button = makeVideoBtn || submitBtn || redoBtn;
+    let buttonLabel = makeVideoBtn ? 'Make video' : submitBtn ? 'Submit' : redoBtn ? 'Redo' : null;
 
     if (!button) {
       const promptResult = await this._findGenerationButtonNearPrompt(index);
@@ -195,18 +259,26 @@ export class VideoGenerator {
     }
 
     if (!button) {
+      const globalSubmitBtn = await this._getVisibleGenerationButton(selectors.SUBMIT_BUTTON, { pageOnly: true });
+      const globalMakeVideoBtn = await this._getVisibleGenerationButton(selectors.MAKE_VIDEO_BUTTON, { pageOnly: true });
+      const globalRedoBtn = await this._getVisibleGenerationButton(selectors.REDO_BUTTON, { pageOnly: true });
+
+      button = globalMakeVideoBtn || globalSubmitBtn || globalRedoBtn;
+      buttonLabel = globalMakeVideoBtn ? 'Make video' : globalSubmitBtn ? 'Submit' : globalRedoBtn ? 'Redo' : buttonLabel;
+    }
+
+    if (!button) {
       // Fallback: scan visible buttons for likely labels
       const candidates = await this.page.$$('button, [role="button"]');
       const matchers = [
         /make\s+video/i,
         /create\s+video/i,
         /generate\s+video/i,
-        /redo/i,
         /animate/i,
+        /redo/i,
         /remake\s+video/i,
-        /submit/i,
-        /send/i,
       ];
+      const fallbackMatchers = [/submit/i, /send/i];
 
       for (const candidate of candidates) {
         const isVisible = await candidate.isVisible().catch(() => false);
@@ -221,6 +293,11 @@ export class VideoGenerator {
           button = candidate;
           buttonLabel = label;
           break;
+        }
+
+        if (!button && fallbackMatchers.some((pattern) => pattern.test(label))) {
+          button = candidate;
+          buttonLabel = label;
         }
       }
 
@@ -250,11 +327,7 @@ export class VideoGenerator {
     const buttonText = buttonLabel || await button.textContent().catch(() => '(unknown)');
     this.logger.debug(`${this._tag(index)} Found button: "${buttonText}"`);
 
-    // Check if button is disabled (might indicate rate limit)
-    const isDisabled = await button.isDisabled().catch(() => false);
-    if (isDisabled) {
-      throw new Error('RATE_LIMIT: Generation button is disabled');
-    }
+    await this._waitForGenerationButtonEnabled(button, index);
 
     await clickWithInterceptionRecovery({
       page: this.page,
@@ -265,6 +338,189 @@ export class VideoGenerator {
     this.logger.debug(`${this._tag(index)} Clicked generation button`);
   }
 
+  async _waitForGenerationButtonEnabled(button, index) {
+    const timeoutMs = 5000;
+    const pollMs = 250;
+    const startTime = Date.now();
+
+    while (Date.now() - startTime < timeoutMs) {
+      const isDisabled = await button.isDisabled().catch(() => false);
+      if (!isDisabled) {
+        return;
+      }
+
+      const rateLimit = await this._detectRateLimit();
+      if (rateLimit.detected) {
+        throw new Error(`RATE_LIMIT: ${rateLimit.message}`);
+      }
+
+      await sleep(pollMs);
+    }
+
+    this.logger.debug(`${this._tag(index)} Generation button stayed disabled before submit`);
+    throw new Error('SUBMIT_BLOCKED: Generation button stayed disabled');
+  }
+
+  async _getVisibleGenerationButton(selector, options = {}) {
+    if (!selector) {
+      return null;
+    }
+
+    const { queryBarOnly = false, pageOnly = false } = options;
+
+    if (!pageOnly) {
+      const queryBar = await this.page.$('.query-bar').catch(() => null);
+      if (queryBar) {
+        let scopedButtons = [];
+        if (typeof queryBar.$$ === 'function') {
+          scopedButtons = await queryBar.$$(selector).catch(() => []);
+        }
+        if (scopedButtons.length === 0 && typeof queryBar.$ === 'function') {
+          const button = await queryBar.$(selector).catch(() => null);
+          if (button) {
+            scopedButtons = [button];
+          }
+        }
+
+        for (const button of scopedButtons) {
+          const isVisible = await button.isVisible().catch(() => false);
+          if (isVisible) {
+            return button;
+          }
+        }
+      }
+    }
+
+    if (queryBarOnly) {
+      return null;
+    }
+
+    let buttons = [];
+    if (typeof this.page.$$ === 'function') {
+      buttons = await this.page.$$(selector).catch(() => []);
+    }
+    if (buttons.length === 0 && typeof this.page.$ === 'function') {
+      const button = await this.page.$(selector).catch(() => null);
+      if (button) {
+        buttons = [button];
+      }
+    }
+
+    for (const button of buttons) {
+      const isVisible = await button.isVisible().catch(() => false);
+      if (isVisible) {
+        return button;
+      }
+    }
+
+    return null;
+  }
+
+  _isImaginePostUrl(currentUrl) {
+    if (!currentUrl) return false;
+
+    try {
+      const parsed = new URL(currentUrl);
+      return /^\/imagine\/post\/[^/]+/i.test(parsed.pathname);
+    } catch {
+      return /\/imagine\/post\/[^/]+/i.test(currentUrl);
+    }
+  }
+
+  async _waitForSubmissionAcknowledgement(index) {
+    const timeoutMs = Math.max(10000, Math.min(20000, config.VIDEO_GENERATION_TIMEOUT));
+    const startTime = Date.now();
+    const initialUrl = this.page.url();
+
+    while (Date.now() - startTime < timeoutMs) {
+      const currentUrl = this.page.url();
+      const percentageProgress = await this._detectProgressPercentage();
+      if (percentageProgress.detected && percentageProgress.percentage > 0) {
+        this.logger.debug(
+          `${this._tag(index)} Submission acknowledged via progress (${percentageProgress.percentage}%)`
+        );
+        return { acknowledged: true, reason: 'progress', percentageProgress };
+      }
+
+      if (this._isImaginePostUrl(currentUrl) && currentUrl !== initialUrl) {
+        this.logger.debug(
+          `${this._tag(index)} Submission acknowledged via post route (${currentUrl})`
+        );
+        return { acknowledged: true, reason: 'post-route', currentUrl };
+      }
+
+      const rateLimit = await this._detectRateLimit();
+      if (rateLimit.detected) {
+        throw new Error(`RATE_LIMIT: ${rateLimit.message}`);
+      }
+
+      const moderation = await this._detectContentModeration();
+      if (moderation.detected) {
+        throw new Error(`CONTENT_MODERATED: ${moderation.message}`);
+      }
+
+      const networkError = await this._detectNetworkError();
+      if (networkError.detected) {
+        throw new Error(`NETWORK_ERROR: ${networkError.message}`);
+      }
+
+      const genError = await this._detectGenerationError();
+      if (genError.detected) {
+        throw new Error(`GENERATION_ERROR: ${genError.message}`);
+      }
+
+      await sleep(250);
+    }
+
+    const currentUrl = this.page.url();
+    const diagnostics = await this._collectSubmissionDiagnostics();
+    throw new Error(
+      `SUBMIT_NOT_CONFIRMED: Grok did not acknowledge the generation within ${Math.round(timeoutMs / 1000)}s (page: ${currentUrl.replace(/https?:\/\/[^/]+/, '') || currentUrl}; buttons=${diagnostics.buttons.join(' | ') || 'none'}; upload=${diagnostics.uploadState})`
+    );
+  }
+
+  async _collectSubmissionDiagnostics() {
+    try {
+      return await this.page.evaluate(({ uploadSelector, removeSelector }) => {
+        const visible = (element) => {
+          if (!element) return false;
+          const rect = element.getBoundingClientRect?.();
+          return Boolean(rect && rect.width > 0 && rect.height > 0);
+        };
+
+        const uploadInputs = [...document.querySelectorAll(uploadSelector)];
+        const uploadInput = uploadInputs.find((input) => input.files && input.files.length > 0);
+        const removeButton = [...document.querySelectorAll(removeSelector)].find((button) => button && button.isConnected);
+        const queryBar = document.querySelector('.query-bar');
+        const collectButtonLabels = (root) => [...root.querySelectorAll('button, [role="button"]')]
+          .filter((element) => visible(element))
+          .map((element) => `${element.innerText || ''} ${element.getAttribute?.('aria-label') || ''} ${element.getAttribute?.('title') || ''}`.trim().replace(/\s+/g, ' '))
+          .filter(Boolean);
+        const buttons = queryBar
+          ? collectButtonLabels(queryBar).slice(0, 10)
+          : collectButtonLabels(document).slice(0, 10);
+        const hasPreview = Boolean(queryBar && [...queryBar.querySelectorAll('img, video, canvas')].some((node) => {
+          const source = node.currentSrc || node.src || '';
+          return node.tagName === 'CANVAS' || source.startsWith('blob:');
+        }));
+
+        let uploadState = 'empty';
+        if (uploadInput) {
+          uploadState = `selected:${uploadInput.files.length}`;
+        } else if (removeButton || hasPreview) {
+          uploadState = 'attached';
+        }
+
+        return { buttons, uploadState };
+      }, {
+        uploadSelector: selectors.UPLOAD_FILE_INPUT,
+        removeSelector: selectors.REMOVE_UPLOADED_IMAGE_BUTTON,
+      });
+    } catch {
+      return { buttons: [], uploadState: 'unknown' };
+    }
+  }
+
   /**
    * Find the generation button near the prompt input field.
    * Returns: { element, label } or { element: null }
@@ -272,7 +528,7 @@ export class VideoGenerator {
   async _findGenerationButtonNearPrompt(index) {
     const empty = { element: null, label: null };
     try {
-      const promptInput = await this.page.$(selectors.PROMPT_INPUT);
+      const promptInput = await this._getVisiblePromptInput();
       if (!promptInput) return empty;
 
       const containerHandle = await promptInput.evaluateHandle((el) => {
@@ -292,15 +548,14 @@ export class VideoGenerator {
       const candidates = await container.$$('button, [role="button"]');
       if (candidates.length === 0) return empty;
 
-      const matchers = [
+      const primaryMatchers = [
         /make\s+video/i,
         /generate\s+video/i,
         /create\s+video/i,
-        /redo/i,
         /animate/i,
-        /submit/i,
-        /send/i,
+        /redo/i,
       ];
+      const fallbackMatchers = [/submit/i, /send/i];
 
       let best = null;
       let bestScore = -1;
@@ -320,7 +575,8 @@ export class VideoGenerator {
         const hasSvg = Boolean(await candidate.$('svg'));
 
         let score = 0;
-        if (label && matchers.some((pattern) => pattern.test(label))) score += 3;
+        if (label && primaryMatchers.some((pattern) => pattern.test(label))) score += 5;
+        else if (label && fallbackMatchers.some((pattern) => pattern.test(label))) score += 1;
         if (aria || title) score += 2;
         if (hasSvg) score += 1;
 
@@ -353,13 +609,15 @@ export class VideoGenerator {
     let promptInput;
 
     try {
-      await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout });
-      promptInput = await this.page.$(selectors.PROMPT_INPUT);
+      promptInput = await this._waitForVisiblePromptInput(waitTimeout);
     } catch (error) {
       await hideBlockingInteractionOverlays(this.page, this.logger, `${this._tag(index)} Prompt wait`);
+      promptInput = null;
+    }
+
+    if (!promptInput) {
       try {
-        await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout: waitTimeout });
-        promptInput = await this.page.$(selectors.PROMPT_INPUT);
+        promptInput = await this._waitForVisiblePromptInput(waitTimeout);
       } catch {
         const currentPath = this.page.url().replace(/https?:\/\/[^/]+/, '');
         throw new Error(`Prompt input not found after ${waitTimeout}ms (page: ${currentPath})`);
@@ -1179,11 +1437,13 @@ export class VideoGenerator {
     while (true) {
       const elapsed = Math.floor((Date.now() - startTime) / 1000);
 
+      const currentUrl = this.page.url();
       const video = await this.page.$(selectors.VIDEO_CONTAINER);
       const percentageProgress = await this._detectProgressPercentage();
 
       // % > 0 means generation is actively in progress
       const generationInProgress = percentageProgress.detected && percentageProgress.percentage > 0;
+      const generationAcknowledged = generationInProgress || this._isImaginePostUrl(currentUrl);
 
       // Check for resolution downgrade once, early in generation (before loggedStart)
       if (!actualResolution && !loggedStart) {
@@ -1195,8 +1455,12 @@ export class VideoGenerator {
       }
 
       // Log once when generation starts
-      if (generationInProgress && !loggedStart) {
-        this.logger.info(`${this._tag(index)} Generation started: ${percentageProgress.percentage}%`);
+      if (generationAcknowledged && !loggedStart) {
+        if (generationInProgress) {
+          this.logger.info(`${this._tag(index)} Generation started: ${percentageProgress.percentage}%`);
+        } else {
+          this.logger.info(`${this._tag(index)} Generation acknowledged via post route`);
+        }
         loggedStart = true;
         await runtimeHooks.onGenerationStarted?.(percentageProgress);
       }
@@ -1239,7 +1503,6 @@ export class VideoGenerator {
       // 3. Check if page drifted away from Grok Imagine entirely.
       // Blank-page and upload flows can remain on /imagine before the run
       // transitions to a post URL, so /imagine itself is still valid here.
-      const currentUrl = this.page.url();
       if (!this._isImagineSurfaceUrl(currentUrl)) {
         const driftUrl = currentUrl;
         this.logger.warn(`${this._tag(index)} Page navigated away to ${driftUrl}`);

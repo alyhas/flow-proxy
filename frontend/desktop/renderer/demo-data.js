@@ -125,6 +125,7 @@ export const DEMO_SNAPSHOT = {
       defaultParallelPerRun: 2,
       maxActiveRunsGlobal: 1,
       outputRetentionHours: 24,
+      videoGenerationTimeoutMs: 300000,
       apiToken: 'local-test-token',
       dataDir: 'api-data',
     },

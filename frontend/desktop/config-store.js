@@ -14,6 +14,7 @@ const DEFAULT_CLOUDFLARED_PATH = 'C:\\Program Files (x86)\\cloudflared\\cloudfla
 const DEFAULT_PROXY_HEADLESS = true;
 const DEFAULT_WARM_SESSIONS_ENABLED = true;
 const DEFAULT_WARM_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 function getDefaultDesktopSettings(projectRoot) {
   const cloudflareDir = path.join(os.homedir(), '.cloudflared');
@@ -30,6 +31,7 @@ function getDefaultDesktopSettings(projectRoot) {
       headless: DEFAULT_PROXY_HEADLESS,
       warmSessionsEnabled: DEFAULT_WARM_SESSIONS_ENABLED,
       warmSessionIdleTtlMs: DEFAULT_WARM_SESSION_IDLE_TTL_MS,
+      videoGenerationTimeoutMs: DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
       dataDir: path.resolve(projectRoot, 'api-data'),
       apiToken: '',
     },
@@ -139,6 +141,11 @@ function normalizeSettings(projectRoot, input) {
         'proxy.warmSessionIdleTtlMs',
         defaults.proxy.warmSessionIdleTtlMs,
       ),
+      videoGenerationTimeoutMs: parsePositiveInteger(
+        merged.proxy?.videoGenerationTimeoutMs,
+        'proxy.videoGenerationTimeoutMs',
+        defaults.proxy.videoGenerationTimeoutMs,
+      ),
       dataDir: normalizePath(projectRoot, merged.proxy?.dataDir, defaults.proxy.dataDir),
       apiToken: normalizeString(merged.proxy?.apiToken),
     },
@@ -193,6 +200,7 @@ function splitSettings(fullSettings) {
         headless: fullSettings.proxy.headless,
         warmSessionsEnabled: fullSettings.proxy.warmSessionsEnabled,
         warmSessionIdleTtlMs: fullSettings.proxy.warmSessionIdleTtlMs,
+        videoGenerationTimeoutMs: fullSettings.proxy.videoGenerationTimeoutMs,
         dataDir: fullSettings.proxy.dataDir,
       },
       tunnel: {
@@ -281,6 +289,7 @@ export function createDesktopSettingsStore({
         GROK_BATCH_API_HEADLESS: String(settings.proxy.headless),
         GROK_BATCH_API_WARM_SESSIONS_ENABLED: String(settings.proxy.warmSessionsEnabled),
         GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS: String(settings.proxy.warmSessionIdleTtlMs),
+        GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS: String(settings.proxy.videoGenerationTimeoutMs),
         GROK_BATCH_API_DATA_DIR: settings.proxy.dataDir,
       };
     },

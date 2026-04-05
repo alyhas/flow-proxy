@@ -657,6 +657,7 @@ function renderSettings(snapshot) {
             ${field('proxy.maxActiveRunsGlobal', 'Max active runs', proxy.maxActiveRunsGlobal ?? 1, 'number')}
             ${field('proxy.outputRetentionHours', 'Output retention (hours)', proxy.outputRetentionHours ?? 24, 'number')}
             ${field('proxy.warmSessionIdleTtlMs', 'Warm session TTL (ms)', proxy.warmSessionIdleTtlMs ?? 1800000, 'number')}
+            ${field('proxy.videoGenerationTimeoutMs', 'Video timeout (ms)', proxy.videoGenerationTimeoutMs ?? 300000, 'number')}
             ${field('proxy.apiToken', 'Bearer token', proxy.apiToken || '', 'password')}
             ${field('proxy.dataDir', 'Data dir', proxy.dataDir || 'api-data')}
             ${toggleField('proxy.headless', 'Headless runtime', Boolean(proxy.headless ?? true), 'Keep the proxy browser lean and hidden for normal operation.')}
@@ -693,6 +694,7 @@ function renderSettings(snapshot) {
             GROK_BATCH_API_HEADLESS: String(Boolean(proxy.headless ?? true)),
             GROK_BATCH_API_WARM_SESSIONS_ENABLED: String(Boolean(proxy.warmSessionsEnabled ?? true)),
             GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS: String(proxy.warmSessionIdleTtlMs ?? 1800000),
+            GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS: String(proxy.videoGenerationTimeoutMs ?? 300000),
             GROK_BATCH_API_TOKENS: proxy.apiToken || '',
             GROK_BATCH_API_DATA_DIR: proxy.dataDir || 'api-data',
           }, null, 2))}</pre>
@@ -940,6 +942,7 @@ function collectSettingsForm() {
       maxActiveRunsGlobal: Number(data.get('proxy.maxActiveRunsGlobal') || 0),
       outputRetentionHours: Number(data.get('proxy.outputRetentionHours') || 0),
       warmSessionIdleTtlMs: Number(data.get('proxy.warmSessionIdleTtlMs') || 0),
+      videoGenerationTimeoutMs: Number(data.get('proxy.videoGenerationTimeoutMs') || 0),
       headless: checkboxValue('proxy.headless', true),
       warmSessionsEnabled: checkboxValue('proxy.warmSessionsEnabled', true),
       apiToken: String(data.get('proxy.apiToken') || '').trim(),

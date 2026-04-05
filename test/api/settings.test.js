@@ -18,6 +18,7 @@ test('readApiSettings reads env-backed API settings', () => {
       GROK_BATCH_API_HEADLESS: 'false',
       GROK_BATCH_API_WARM_SESSIONS_ENABLED: 'false',
       GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS: '120000',
+      GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS: '420000',
     },
     projectRoot: 'D:/proxy/candidates/imagine-batch-runner',
   });
@@ -34,6 +35,7 @@ test('readApiSettings reads env-backed API settings', () => {
   assert.equal(settings.headless, false);
   assert.equal(settings.warmSessionsEnabled, false);
   assert.equal(settings.warmSessionIdleTtlMs, 120000);
+  assert.equal(settings.videoGenerationTimeoutMs, 420000);
   assert.equal('ratioPermalinks' in settings, false);
 });
 
@@ -55,6 +57,7 @@ test('readApiSettings falls back to project api-data defaults', () => {
   assert.equal(settings.headless, true);
   assert.equal(settings.warmSessionsEnabled, true);
   assert.equal(settings.warmSessionIdleTtlMs, 30 * 60 * 1000);
+  assert.equal(settings.videoGenerationTimeoutMs, 5 * 60 * 1000);
 });
 
 test('readApiSettings uses process.env when called without arguments', () => {
@@ -108,6 +111,21 @@ test('readApiSettings rejects invalid warm session idle ttl values', () => {
     }),
     (error) => {
       assert.match(error.message, /GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS/i);
+      return true;
+    },
+  );
+});
+
+test('readApiSettings rejects invalid video generation timeout values', () => {
+  assert.throws(
+    () => readApiSettings({
+      env: {
+        GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS: '0',
+      },
+      projectRoot: 'D:/proxy/candidates/imagine-batch-runner',
+    }),
+    (error) => {
+      assert.match(error.message, /GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS/i);
       return true;
     },
   );

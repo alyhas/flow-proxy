@@ -1,4 +1,7 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { contextBridge, ipcRenderer } = require('electron');
 
 function invoke(channel, payload) {
   return ipcRenderer.invoke(channel, payload);

@@ -4,6 +4,11 @@ function overlaySelectors() {
     '[id="turnstile-widget"]',
     '[class*="turnstile"]',
     'iframe[src*="challenges.cloudflare.com"]',
+    '#onetrust-consent-sdk',
+    '#onetrust-banner-sdk',
+    '#onetrust-button-group',
+    '#onetrust-button-group-parent',
+    '.onetrust-pc-dark-filter',
   ];
 }
 

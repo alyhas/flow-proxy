@@ -78,6 +78,7 @@ export class GrokGenerationSession {
     launchPersistentContext = (...args) => chromium.launchPersistentContext(...args),
     launchBrowser = (...args) => chromium.launch(...args),
     copyProfile = copyAccountProfile,
+    uploadInputTimeoutMs = 5000,
     logger = new Logger(path.join(config.SINGLE_RUN_LOGS_DIR, `${jobId}.log`)),
   }) {
     this.accountAlias = accountAlias;
@@ -92,6 +93,7 @@ export class GrokGenerationSession {
     this.launchPersistentContext = launchPersistentContext;
     this.launchBrowser = launchBrowser;
     this.copyProfile = copyProfile;
+    this.uploadInputTimeoutMs = uploadInputTimeoutMs;
     this.profileDir = profileDir || path.join(cacheDir, 'worker-profile');
     this.ownsProfileDir = ownsProfileDir ?? !profileDir;
 
@@ -101,6 +103,8 @@ export class GrokGenerationSession {
     this.generator = null;
     this.postProcessor = null;
     this._sharedReleaseDone = false;
+    this.sourceImagePath = null;
+    this.sourceImageUploadInput = null;
   }
 
   get logFilePath() {
@@ -327,12 +331,101 @@ export class GrokGenerationSession {
 
   async _waitForReadyUI() {
     const timeout = Math.max(5000, config.ELEMENT_WAIT_TIMEOUT);
+    const canQueryPrompt = typeof this.page.$ === 'function' || typeof this.page.$$ === 'function';
+    const resolvePromptInput = async () => {
+      let resolvedPrompt = canQueryPrompt
+        ? await this._waitForVisiblePromptInput(Math.min(timeout, 2000))
+        : null;
+
+      if (!resolvedPrompt && typeof this.page.waitForSelector === 'function') {
+        await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout });
+        resolvedPrompt = canQueryPrompt ? await this._getVisiblePromptInput() : null;
+        if (!resolvedPrompt) {
+          resolvedPrompt = { ready: true };
+        }
+      }
+
+      return resolvedPrompt;
+    };
+
     try {
-      await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout });
+      const promptInput = await resolvePromptInput();
+      if (!promptInput) {
+        throw new Error(`Prompt input not found after ${timeout}ms`);
+      }
+      return;
     } catch (error) {
       await hideBlockingInteractionOverlays(this.page, this.logger, 'Ready UI prompt wait');
-      await this.page.waitForSelector(selectors.PROMPT_INPUT, { timeout });
     }
+
+    const promptInput = await resolvePromptInput();
+    if (!promptInput) {
+      throw new Error(`Prompt input not found after ${timeout}ms`);
+    }
+  }
+
+  async _getVisiblePromptInput() {
+    const queryBar = typeof this.page.$ === 'function'
+      ? await this.page.$('.query-bar').catch(() => null)
+      : null;
+    if (queryBar) {
+      let scopedInputs = [];
+      if (typeof queryBar.$$ === 'function') {
+        scopedInputs = await queryBar.$$(selectors.PROMPT_INPUT).catch(() => []);
+      }
+      if (scopedInputs.length === 0 && typeof queryBar.$ === 'function') {
+        const input = await queryBar.$(selectors.PROMPT_INPUT).catch(() => null);
+        if (input) {
+          scopedInputs = [input];
+        }
+      }
+
+      for (const input of scopedInputs) {
+        const isVisible = typeof input.isVisible === 'function'
+          ? await input.isVisible().catch(() => true)
+          : true;
+        if (isVisible) {
+          return input;
+        }
+      }
+    }
+
+    let promptInputs = [];
+    if (typeof this.page.$$ === 'function') {
+      promptInputs = await this.page.$$(selectors.PROMPT_INPUT).catch(() => []);
+    }
+    if (promptInputs.length === 0 && typeof this.page.$ === 'function') {
+      const input = await this.page.$(selectors.PROMPT_INPUT).catch(() => null);
+      if (input) {
+        promptInputs = [input];
+      }
+    }
+
+    for (const input of promptInputs) {
+      const isVisible = typeof input.isVisible === 'function'
+        ? await input.isVisible().catch(() => true)
+        : true;
+      if (isVisible) {
+        return input;
+      }
+    }
+
+    return null;
+  }
+
+  async _waitForVisiblePromptInput(timeoutMs) {
+    const startedAt = Date.now();
+
+    while (Date.now() - startedAt < timeoutMs) {
+      const promptInput = await this._getVisiblePromptInput();
+      if (promptInput) {
+        return promptInput;
+      }
+
+      await sleep(100);
+    }
+
+    return null;
   }
 
   async _isPromptFocused(promptInput) {
@@ -352,7 +445,7 @@ export class GrokGenerationSession {
   }
 
   async _focusPrompt() {
-    const promptInput = await this.page.$(selectors.PROMPT_INPUT);
+    const promptInput = await this._getVisiblePromptInput();
     if (!promptInput) {
       throw new Error('Prompt input not found');
     }
@@ -423,27 +516,180 @@ export class GrokGenerationSession {
   }
 
   async _waitForVideoModeReady() {
-    await this.page.waitForFunction(() => {
-      const bodyText = document.body?.innerText || '';
-      return /(?:\b6s\b|\b10s\b|\b480p\b|\b720p\b)/i.test(bodyText);
-    }, undefined, {
-      timeout: 2000,
-    }).catch(() => null);
+    return this.page.waitForFunction(() => {
+      const isVisible = (element) => {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect?.();
+        return Boolean(rect && rect.width > 0 && rect.height > 0);
+      };
+
+      const queryBar = [...document.querySelectorAll('.query-bar')].find(isVisible);
+      if (!queryBar) {
+        return false;
+      }
+
+      const getLabel = (element) => {
+        const text = element.innerText || element.textContent || '';
+        const ariaLabel = element.getAttribute?.('aria-label') || '';
+        const title = element.getAttribute?.('title') || '';
+        return `${text} ${ariaLabel} ${title}`.trim();
+      };
+
+      const prompt = [...queryBar.querySelectorAll('[contenteditable="true"], textarea, input[type="text"], input:not([type])')]
+        .find(isVisible);
+      if (!prompt) {
+        return false;
+      }
+
+      const visibleButtons = [...queryBar.querySelectorAll('button, [role="button"], [role="radio"]')]
+        .filter(isVisible);
+      if (visibleButtons.some((element) => /(make|generate|create)\s+video/i.test(getLabel(element)))) {
+        return true;
+      }
+
+      if (visibleButtons.some((element) => /\bupload\b/i.test(getLabel(element)))) {
+        return true;
+      }
+
+      const nearbyText = queryBar.innerText || prompt.parentElement?.innerText || '';
+      const hasDuration = /\b(?:6s|10s)\b/i.test(nearbyText);
+      const hasQuality = /\b(?:480p|720p)\b/i.test(nearbyText);
+      return hasDuration && hasQuality;
+    }, {
+      timeout: 5000,
+    }).then(() => true).catch(() => false);
   }
 
   async _waitForImageModeReady() {
-    await this.page.waitForSelector(selectors.PROMPT_INPUT, {
+    return this.page.waitForFunction(() => {
+      const isVisible = (element) => {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect?.();
+        return Boolean(rect && rect.width > 0 && rect.height > 0);
+      };
+
+      const queryBar = [...document.querySelectorAll('.query-bar')].find(isVisible);
+      if (!queryBar) {
+        return false;
+      }
+
+      return [...queryBar.querySelectorAll('[contenteditable="true"], textarea, input[type="text"], input:not([type])')]
+        .some(isVisible);
+    }, {
       timeout: 1000,
-    }).catch(() => null);
+    }).then(() => true).catch(() => false);
   }
 
-  async _waitForUploadReady() {
-    await this.page.waitForFunction((selector) => {
-      const inputs = [...document.querySelectorAll(selector)];
-      return inputs.some((input) => input.files && input.files.length > 0);
-    }, selectors.UPLOAD_FILE_INPUT, {
+  async _getBestUploadInput() {
+    if (typeof this.page.$$ === 'function') {
+      const inputs = await this.page.$$(selectors.UPLOAD_FILE_INPUT);
+      for (let index = inputs.length - 1; index >= 0; index -= 1) {
+        const input = inputs[index];
+        const state = await input.evaluate((candidate) => ({
+          connected: Boolean(candidate?.isConnected),
+          disabled: Boolean(candidate?.disabled),
+        })).catch(() => null);
+
+        if (state?.connected && !state.disabled) {
+          return input;
+        }
+      }
+
+      for (let index = inputs.length - 1; index >= 0; index -= 1) {
+        const input = inputs[index];
+        const connected = await input.evaluate((candidate) => Boolean(candidate?.isConnected)).catch(() => false);
+        if (connected) {
+          return input;
+        }
+      }
+    }
+
+    if (typeof this.page.$ === 'function') {
+      return this.page.$(selectors.UPLOAD_FILE_INPUT);
+    }
+
+    return null;
+  }
+
+  async _waitForUploadReady(uploadInput = null) {
+    const ready = await this.page.waitForFunction(({ input, uploadSelector, removeSelector }) => {
+      const inputReady = input && input.isConnected && input.files && input.files.length > 0;
+      if (inputReady) {
+        return true;
+      }
+
+      const inputs = [...document.querySelectorAll(uploadSelector)];
+      if (inputs.some((candidate) => candidate.files && candidate.files.length > 0)) {
+        return true;
+      }
+
+      const removeButtons = [...document.querySelectorAll(removeSelector)];
+      if (removeButtons.some((button) => button && button.isConnected)) {
+        return true;
+      }
+
+      const queryBar = document.querySelector('.query-bar');
+      if (!queryBar) {
+        return false;
+      }
+
+      const mediaNodes = [...queryBar.querySelectorAll('img, video, canvas')];
+      return mediaNodes.some((node) => {
+        const source = node.currentSrc || node.src || '';
+        return node.tagName === 'CANVAS' || source.startsWith('blob:');
+      });
+    }, {
+      input: uploadInput,
+      uploadSelector: selectors.UPLOAD_FILE_INPUT,
+      removeSelector: selectors.REMOVE_UPLOADED_IMAGE_BUTTON,
+    }, {
       timeout: 5000,
-    }).catch(() => null);
+    }).then(() => true).catch(() => false);
+
+    if (ready) {
+      // Give Grok a short settle window to ingest the selected file.
+      await sleep(500);
+      return true;
+    }
+
+    return false;
+  }
+
+  async _setUploadInputFiles(uploadInput, filePath) {
+    return Promise.race([
+      uploadInput.setInputFiles(filePath),
+      sleep(this.uploadInputTimeoutMs).then(() => {
+        throw new Error(`Upload input did not accept the file within ${this.uploadInputTimeoutMs}ms`);
+      }),
+    ]);
+  }
+
+  async _hasUploadSelection() {
+    return this.page.evaluate(({ uploadSelector, removeSelector }) => {
+      const inputs = [...document.querySelectorAll(uploadSelector)];
+      if (inputs.some((input) => Boolean(input && input.isConnected && input.files && input.files.length > 0))) {
+        return true;
+      }
+
+      const removeButtons = [...document.querySelectorAll(removeSelector)];
+      if (removeButtons.some((button) => Boolean(button && button.isConnected))) {
+        return true;
+      }
+
+      const queryBar = document.querySelector('.query-bar');
+      if (!queryBar) {
+        return false;
+      }
+
+      const mediaNodes = [...queryBar.querySelectorAll('img, video, canvas')];
+      return mediaNodes.some((node) => {
+        const source = node.currentSrc || node.src || '';
+        return node.tagName === 'CANVAS' || source.startsWith('blob:');
+      });
+    }, {
+      uploadSelector: selectors.UPLOAD_FILE_INPUT,
+      removeSelector: selectors.REMOVE_UPLOADED_IMAGE_BUTTON,
+    }).catch(() => false);
   }
 
   async selectMode(mode) {
@@ -468,14 +714,16 @@ export class GrokGenerationSession {
     }
 
     if (mode === 'video') {
-      if (!alreadySelected) {
-        await this._waitForVideoModeReady();
+      const ready = await this._waitForVideoModeReady();
+      if (!ready) {
+        throw new Error('Video mode did not become ready');
       }
       return;
     }
 
-    if (!alreadySelected) {
-      await this._waitForImageModeReady();
+    const ready = await this._waitForImageModeReady();
+    if (!ready) {
+      throw new Error('Image mode did not become ready');
     }
   }
 
@@ -557,30 +805,97 @@ export class GrokGenerationSession {
   }
 
   async uploadSourceImage(filePath) {
-    let uploadInput = await this.page.$(selectors.UPLOAD_FILE_INPUT);
+    await this.logger?.logToFileOnly?.(`UPLOAD: start (${path.basename(filePath)})`);
+    let uploadInput = await this._getBestUploadInput();
+    await this.logger?.logToFileOnly?.(`UPLOAD: initial input ${uploadInput ? 'found' : 'missing'}`);
     if (!uploadInput) {
-      await this._focusPrompt();
       const uploadButton = await this.page.$(selectors.UPLOAD_BUTTON);
       if (uploadButton) {
+        await this.logger?.logToFileOnly?.('UPLOAD: clicking upload button');
         await clickWithInterceptionRecovery({
           page: this.page,
           target: uploadButton,
           logger: this.logger,
           description: 'Upload button',
         });
+      } else {
+        await this.logger?.logToFileOnly?.('UPLOAD: upload button missing, waiting for ready UI');
+        await this._waitForReadyUI().catch(() => null);
       }
 
-      uploadInput = await this.page.waitForSelector(selectors.UPLOAD_FILE_INPUT, {
+      const revealedInput = await this.page.waitForSelector(selectors.UPLOAD_FILE_INPUT, {
         timeout: 1000,
       }).catch(() => null);
+      uploadInput = await this._getBestUploadInput() ?? revealedInput;
+      await this.logger?.logToFileOnly?.(`UPLOAD: revealed input ${uploadInput ? 'found' : 'missing'}`);
     }
 
     if (!uploadInput) {
+      await this.logger?.logToFileOnly?.('UPLOAD: failed - input not found');
       throw new Error('Upload input not found');
     }
 
-    await uploadInput.setInputFiles(filePath);
-    await this._waitForUploadReady();
+    let lastUploadError = null;
+    let attachedAtLeastOnce = false;
+    const tryAttachToInput = async (candidate) => {
+      if (!candidate) {
+        return false;
+      }
+
+      try {
+        await this.logger?.logToFileOnly?.('UPLOAD: attaching file to input');
+        await this._setUploadInputFiles(candidate, filePath);
+        attachedAtLeastOnce = true;
+        this.sourceImagePath = filePath;
+        this.sourceImageUploadInput = candidate;
+        await this.logger?.logToFileOnly?.('UPLOAD: file attached, waiting for readiness');
+        await this._waitForUploadReady(candidate);
+        await this.logger?.logToFileOnly?.('UPLOAD: readiness check finished');
+        return true;
+      } catch (error) {
+        lastUploadError = error;
+        await this.logger?.logToFileOnly?.(`UPLOAD: attach failed (${error.message})`);
+        return false;
+      }
+    };
+
+    if (await tryAttachToInput(uploadInput)) {
+      return;
+    }
+
+    const refreshedInput = await this._getBestUploadInput();
+    if (refreshedInput && refreshedInput !== uploadInput) {
+      await this.logger?.logToFileOnly?.('UPLOAD: retrying with refreshed input');
+    }
+    if (refreshedInput && refreshedInput !== uploadInput && await tryAttachToInput(refreshedInput)) {
+      return;
+    }
+
+    if (!attachedAtLeastOnce && lastUploadError) {
+      await this.logger?.logToFileOnly?.('UPLOAD: failed - no input retained after retries');
+      throw new Error(`UPLOAD_NOT_CONFIRMED: Failed to attach source image (${lastUploadError.message})`);
+    }
+  }
+
+  async ensureSourceImageReady() {
+    if (await this._hasUploadSelection()) {
+      await sleep(250);
+      return;
+    }
+
+    if (!this.sourceImagePath) {
+      throw new Error('Source image upload is not ready');
+    }
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await this.uploadSourceImage(this.sourceImagePath);
+      if (await this._hasUploadSelection()) {
+        await sleep(250);
+        return;
+      }
+    }
+
+    throw new Error('UPLOAD_NOT_CONFIRMED: Grok did not retain the source image before submit');
   }
 
   async setPrompt(prompt) {
@@ -828,6 +1143,22 @@ export class GrokGenerationSession {
   }
 
   async _findClickableByExactLabel(label) {
+    const queryBar = await this.page.$('.query-bar').catch(() => null);
+    if (queryBar) {
+      const scopedElements = await queryBar.$$('button, [role="button"], [role="menuitem"], [role="radio"]');
+      for (const element of scopedElements) {
+        const isVisible = await element.isVisible().catch(() => false);
+        if (!isVisible) {
+          continue;
+        }
+
+        const text = (await element.innerText().catch(() => '')).trim();
+        if (text === label) {
+          return element;
+        }
+      }
+    }
+
     const elements = await this.page.$$('button, [role="button"], [role="menuitem"]');
     for (const element of elements) {
       const isVisible = await element.isVisible().catch(() => false);

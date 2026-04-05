@@ -16,6 +16,7 @@ test('settings renderer preserves local draft edits during refresh cycles', asyn
   assert.match(appJs, /if \(preserveSettingsView\(forceRender\)\) \{\s*renderBridgeStatus\(state\.snapshot\);/);
   assert.match(appJs, /if \(preserveSettingsView\(\)\) \{\s*renderBridgeStatus\(state\.snapshot\);/);
   assert.match(appJs, /field\('proxy\.warmSessionIdleTtlMs'/);
+  assert.match(appJs, /field\('proxy\.videoGenerationTimeoutMs'/);
   assert.match(appJs, /toggleField\('proxy\.headless'/);
   assert.match(appJs, /toggleField\('proxy\.warmSessionsEnabled'/);
   assert.match(appJs, /proxy-reset-warm-session/);

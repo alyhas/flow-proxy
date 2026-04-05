@@ -10,6 +10,7 @@ const DEFAULT_JANITOR_SWEEP_MS = 5 * 60 * 1000;
 const DEFAULT_HEADLESS = true;
 const DEFAULT_WARM_SESSIONS_ENABLED = true;
 const DEFAULT_WARM_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 function parsePositiveInteger(value, label, fallback) {
   if (value === undefined || value === null || value === '') {
@@ -113,6 +114,11 @@ export function readApiSettings(input) {
       env.GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS,
       'GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS',
       DEFAULT_WARM_SESSION_IDLE_TTL_MS,
+    ),
+    videoGenerationTimeoutMs: parsePositiveInteger(
+      env.GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS,
+      'GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS',
+      DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
     ),
   };
 }

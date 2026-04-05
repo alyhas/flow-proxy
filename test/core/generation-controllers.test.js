@@ -27,6 +27,9 @@ function createFakeSession() {
     async uploadSourceImage(filePath) {
       calls.push(['uploadSourceImage', filePath]);
     },
+    async ensureSourceImageReady() {
+      calls.push(['ensureSourceImageReady']);
+    },
     async selectRatio(ratio) {
       calls.push(['selectRatio', ratio]);
     },
@@ -91,7 +94,7 @@ test('TextToVideoController selects mode, ratio, duration, and quality before ge
   assert.deepEqual(stages, ['submitting', 'generating', 'downloading']);
 });
 
-test('ImageToVideoController uploads the source before generating', async () => {
+test('ImageToVideoController uploads the source after prompt/options and then submits immediately', async () => {
   const { ImageToVideoController } = await loadGenerationControllersModule();
 
   assert.equal(typeof ImageToVideoController, 'function', 'ImageToVideoController should be exported');
@@ -118,18 +121,18 @@ test('ImageToVideoController uploads the source before generating', async () => 
   await controller.run();
 
   assert.deepEqual(session.calls, [
-    ['uploadSourceImage', 'D:/temp/source.png'],
     ['selectMode', 'video'],
     ['setPrompt', 'gentle breeze moves the hair'],
     ['selectRatio', '9:16'],
     ['selectDuration', '10s'],
     ['selectQuality', '720p'],
+    ['uploadSourceImage', 'D:/temp/source.png'],
     ['generateVideo', 'gentle breeze moves the hair', true],
   ]);
   assert.deepEqual(stages, ['uploading', 'submitting', 'generating', 'downloading']);
 });
 
-test('ImageToImageController ignores missing aspect ratio controls after upload', async () => {
+test('ImageToImageController ignores missing aspect ratio controls and uploads last', async () => {
   const { ImageToImageController } = await loadGenerationControllersModule();
 
   assert.equal(typeof ImageToImageController, 'function', 'ImageToImageController should be exported');
@@ -159,9 +162,9 @@ test('ImageToImageController ignores missing aspect ratio controls after upload'
 
   assert.deepEqual(result.files, ['result.png']);
   assert.deepEqual(session.calls, [
-    ['uploadSourceImage', 'D:/temp/source.png'],
     ['selectMode', 'image'],
     ['setPrompt', 'turn this into watercolor'],
+    ['uploadSourceImage', 'D:/temp/source.png'],
     ['generateImage', 'turn this into watercolor', true],
   ]);
   assert.deepEqual(stages, ['uploading', 'submitting', 'generating', 'downloading']);

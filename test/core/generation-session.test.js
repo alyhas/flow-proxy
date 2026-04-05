@@ -152,6 +152,96 @@ test('buildAccountProfileDir resolves the saved Chrome profile path', async () =
   assert.match(profileDir, /local-smoke-chrome$/);
 });
 
+test('selectMode rejects when video mode readiness is not confirmed', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_video_mode_not_ready',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session._findClickableByExactLabel = async () => ({
+    async evaluate() {
+      return true;
+    },
+  });
+  session._isControlSelected = async () => true;
+  session._waitForVideoModeReady = async () => false;
+
+  await assert.rejects(
+    () => session.selectMode('video'),
+    /Video mode did not become ready/,
+  );
+});
+
+test('selectMode prefers the query-bar video control over page-wide matches', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  const outsideButton = {
+    async isVisible() {
+      return true;
+    },
+    async innerText() {
+      return 'Video';
+    },
+    async click() {
+      calls.push('outside');
+    },
+  };
+  const queryBarButton = {
+    async isVisible() {
+      return true;
+    },
+    async innerText() {
+      return 'Video';
+    },
+    async click() {
+      calls.push('queryBar');
+    },
+  };
+  const queryBar = {
+    async $$(selector) {
+      assert.match(selector, /button/);
+      return [queryBarButton];
+    },
+  };
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_video_mode_query_bar',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.page = {
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return queryBar;
+      }
+      return null;
+    },
+    async $$(selector) {
+      assert.match(selector, /button/);
+      return [outsideButton, queryBarButton];
+    },
+  };
+  session._isControlSelected = async () => false;
+  session._waitForVideoModeReady = async () => true;
+
+  await session.selectMode('video');
+
+  assert.deepEqual(calls, ['queryBar']);
+});
+
 test('generateVideo remembers the visible source before starting the download step', async () => {
   const { GrokGenerationSession } = await loadGenerationSessionModule();
 
@@ -189,6 +279,62 @@ test('generateVideo remembers the visible source before starting the download st
   };
 
   const result = await session.generateVideo('slow cinematic push');
+
+  assert.deepEqual(calls, [
+    ['generate'],
+    ['captureVisibleVideoSource'],
+    ['recordTiming', 'downloadStartedAt'],
+    ['process'],
+  ]);
+  assert.deepEqual(result, {
+    downloadDir: 'D:/tmp/downloads',
+    files: ['D:/tmp/downloads/result.mp4'],
+  });
+});
+
+test('generateVideo does not block on a pre-submit upload heuristic', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_video_revalidate_upload',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.sourceImagePath = 'D:/tmp/source.png';
+  session.ensureSourceImageReady = async () => {
+    calls.push(['ensureSourceImageReady']);
+  };
+  session.generator = {
+    async generate() {
+      calls.push(['generate']);
+      return { success: true };
+    },
+  };
+  session.postProcessor = {
+    async captureVisibleVideoSource() {
+      calls.push(['captureVisibleVideoSource']);
+    },
+    async process() {
+      calls.push(['process']);
+      return {
+        downloaded: true,
+        downloadPath: 'D:/tmp/downloads/result.mp4',
+      };
+    },
+  };
+  session.recordTiming = async (name) => {
+    calls.push(['recordTiming', name]);
+  };
+
+  const result = await session.generateVideo('simple red apple', {
+    promptAlreadySet: true,
+  });
 
   assert.deepEqual(calls, [
     ['generate'],
@@ -253,13 +399,10 @@ test('_waitForReadyUI retries after a blocked prompt wait', async () => {
 
   let waitCalls = 0;
   let hideCalls = 0;
+  const promptInput = { ready: true };
   session.page = {
-    async waitForSelector() {
-      waitCalls += 1;
-      if (waitCalls === 1) {
-        throw new Error('Prompt blocked');
-      }
-      return true;
+    async $() {
+      return null;
     },
     keyboard: {
       async press() {},
@@ -288,10 +431,458 @@ test('_waitForReadyUI retries after a blocked prompt wait', async () => {
       }
     },
   };
+  session._waitForVisiblePromptInput = async () => {
+    waitCalls += 1;
+    return waitCalls === 1 ? null : promptInput;
+  };
 
   await assert.doesNotReject(() => session._waitForReadyUI());
   assert.equal(waitCalls, 2);
   assert.equal(hideCalls, 1);
+});
+
+test('_focusPrompt prefers the query-bar prompt over a global input', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const searchPrompt = {
+    async evaluate() {
+      return false;
+    },
+  };
+
+  const queryBarPrompt = {
+    async evaluate() {
+      return true;
+    },
+  };
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_focus_prompt_query_bar',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+      debug() {},
+      warn() {},
+    },
+  });
+
+  session.page = {
+    async $(selector) {
+      if (selector === '.query-bar') {
+        return {
+          async $$(innerSelector) {
+            if (innerSelector === '[contenteditable="true"].tiptap, [contenteditable="true"].ProseMirror, textarea[placeholder*="prompt"], input[placeholder*="prompt"], [contenteditable="true"], textarea, input[type="text"]') {
+              return [queryBarPrompt];
+            }
+            return [];
+          },
+        };
+      }
+
+      if (selector === '[contenteditable="true"].tiptap, [contenteditable="true"].ProseMirror, textarea[placeholder*="prompt"], input[placeholder*="prompt"], [contenteditable="true"], textarea, input[type="text"]') {
+        return searchPrompt;
+      }
+
+      return null;
+    },
+    async waitForFunction() {
+      return true;
+    },
+  };
+
+  session._isPromptFocused = async (promptInput) => promptInput === queryBarPrompt;
+
+  const focused = await session._focusPrompt();
+  assert.equal(focused, queryBarPrompt);
+});
+
+test('uploadSourceImage waits for the selected upload input to retain the file', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  const uploadInput = {
+    async setInputFiles(filePath) {
+      calls.push(['setInputFiles', filePath]);
+    },
+  };
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_wait',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.page = {
+    async $(selector) {
+      if (selector === 'input[type="file"][accept*="image"]') {
+        return uploadInput;
+      }
+      return null;
+    },
+    async waitForFunction(callback, arg, options) {
+      calls.push(['waitForFunction', arg, options]);
+      return callback;
+    },
+  };
+
+  await session.uploadSourceImage('D:/tmp/source.png');
+
+  assert.deepEqual(calls, [
+    ['setInputFiles', 'D:/tmp/source.png'],
+    ['waitForFunction', {
+      input: uploadInput,
+      uploadSelector: 'input[type="file"][accept*="image"]',
+      removeSelector: 'button[aria-label="Remove image"], button[title="Remove image"]',
+    }, {
+      timeout: 5000,
+    }],
+  ]);
+});
+
+test('_waitForUploadReady passes a structured arg object and the short timeout to Playwright', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const uploadInput = { name: 'uploadInput' };
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_wait_signature',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  let receivedArg = null;
+  let receivedOptions = null;
+  session.page = {
+    async waitForFunction(callback, arg, options) {
+      receivedArg = arg;
+      receivedOptions = options;
+      return callback;
+    },
+  };
+
+  await session._waitForUploadReady(uploadInput);
+
+  assert.deepEqual(receivedArg, {
+    input: uploadInput,
+    uploadSelector: 'input[type="file"][accept*="image"]',
+    removeSelector: 'button[aria-label="Remove image"], button[title="Remove image"]',
+  });
+  assert.deepEqual(receivedOptions, {
+    timeout: 5000,
+  });
+});
+
+test('_hasUploadSelection recognizes an attached image via the remove button even when the file input is empty', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_selection_remove_button',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.page = {
+    async evaluate(callback, selectorsArg) {
+      const originalDocument = globalThis.document;
+      globalThis.document = {
+        querySelectorAll(selector) {
+          if (selector === selectorsArg.uploadSelector) {
+            return [{
+              isConnected: true,
+              files: { length: 0 },
+            }];
+          }
+          if (selector === selectorsArg.removeSelector) {
+            return [{ isConnected: true }];
+          }
+          return [];
+        },
+        querySelector() {
+          return null;
+        },
+      };
+
+      try {
+        return callback(selectorsArg);
+      } finally {
+        globalThis.document = originalDocument;
+      }
+    },
+  };
+
+  const result = await session._hasUploadSelection();
+  assert.equal(result, true);
+});
+
+test('uploadSourceImage can use the upload button without focusing the prompt first', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  const uploadInput = {
+    async setInputFiles(filePath) {
+      calls.push(['setInputFiles', filePath]);
+    },
+    async evaluate() {
+      return {
+        connected: true,
+        disabled: false,
+      };
+    },
+  };
+  const uploadButton = {
+    async click() {
+      calls.push(['uploadButtonClick']);
+    },
+  };
+
+  let inputQueryCount = 0;
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_without_prompt_focus',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session._focusPrompt = async () => {
+    throw new Error('Prompt focus should not be required for upload');
+  };
+  session._waitForUploadReady = async (handle) => {
+    calls.push(['waitForUploadReady', handle === uploadInput]);
+    return true;
+  };
+  session.page = {
+    async $$(selector) {
+      if (selector === 'input[type="file"][accept*="image"]') {
+        inputQueryCount += 1;
+        return inputQueryCount === 1 ? [] : [uploadInput];
+      }
+      return [];
+    },
+    async $(selector) {
+      if (selector === 'button[aria-label="Upload"], button[title="Upload"]') {
+        return uploadButton;
+      }
+      return null;
+    },
+    async waitForSelector(selector) {
+      calls.push(['waitForSelector', selector]);
+      return uploadInput;
+    },
+  };
+
+  await session.uploadSourceImage('D:/tmp/source.png');
+
+  assert.deepEqual(calls, [
+    ['uploadButtonClick'],
+    ['waitForSelector', 'input[type="file"][accept*="image"]'],
+    ['setInputFiles', 'D:/tmp/source.png'],
+    ['waitForUploadReady', true],
+  ]);
+});
+
+test('uploadSourceImage retries with a refreshed upload input after the first handle fails', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  const staleInput = {
+    async setInputFiles() {
+      calls.push(['setInputFiles', 'stale']);
+      throw new Error('Execution context was destroyed');
+    },
+    async evaluate() {
+      return {
+        connected: true,
+        disabled: false,
+      };
+    },
+  };
+  const freshInput = {
+    async setInputFiles(filePath) {
+      calls.push(['setInputFiles', 'fresh', filePath]);
+    },
+    async evaluate() {
+      return {
+        connected: true,
+        disabled: false,
+      };
+    },
+  };
+
+  let inputQueryCount = 0;
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_retry_fresh_input',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session._waitForUploadReady = async (handle) => {
+    calls.push(['waitForUploadReady', handle === freshInput ? 'fresh' : 'stale']);
+    return true;
+  };
+  session.page = {
+    async $$(selector) {
+      assert.equal(selector, 'input[type="file"][accept*="image"]');
+      inputQueryCount += 1;
+      return inputQueryCount === 1 ? [staleInput] : [staleInput, freshInput];
+    },
+    async $(selector) {
+      if (selector === 'button[aria-label="Upload"], button[title="Upload"]') {
+        return null;
+      }
+      return null;
+    },
+  };
+
+  await session.uploadSourceImage('D:/tmp/source.png');
+
+  assert.deepEqual(calls, [
+    ['setInputFiles', 'stale'],
+    ['setInputFiles', 'fresh', 'D:/tmp/source.png'],
+    ['waitForUploadReady', 'fresh'],
+  ]);
+});
+
+test('ensureSourceImageReady re-uploads the remembered file when the current selection is gone', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const calls = [];
+  let selectionChecks = 0;
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_reassert',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.sourceImagePath = 'D:/tmp/source.png';
+  session._hasUploadSelection = async () => {
+    selectionChecks += 1;
+    return selectionChecks >= 3;
+  };
+  session.uploadSourceImage = async (filePath) => {
+    calls.push(['uploadSourceImage', filePath]);
+  };
+
+  await session.ensureSourceImageReady();
+
+  assert.deepEqual(calls, [
+    ['uploadSourceImage', 'D:/tmp/source.png'],
+    ['uploadSourceImage', 'D:/tmp/source.png'],
+  ]);
+});
+
+test('_getBestUploadInput prefers the newest enabled upload input', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const handles = [
+    {
+      name: 'stale',
+      async evaluate() {
+        return {
+          connected: true,
+          disabled: false,
+        };
+      },
+    },
+    {
+      name: 'disabled',
+      async evaluate() {
+        return {
+          connected: true,
+          disabled: true,
+        };
+      },
+    },
+    {
+      name: 'fresh',
+      async evaluate() {
+        return {
+          connected: true,
+          disabled: false,
+        };
+      },
+    },
+  ];
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_best_upload_input',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  session.page = {
+    async $$(selector) {
+      assert.equal(selector, 'input[type="file"][accept*="image"]');
+      return handles;
+    },
+  };
+
+  const uploadInput = await session._getBestUploadInput();
+
+  assert.equal(uploadInput, handles[2]);
+});
+
+test('ensureSourceImageReady fails when Grok still has no retained upload after re-upload attempts', async () => {
+  const { GrokGenerationSession } = await loadGenerationSessionModule();
+
+  const session = new GrokGenerationSession({
+    accountAlias: 'demo',
+    cacheDir: 'D:/tmp/cache',
+    downloadDir: 'D:/tmp/downloads',
+    jobId: 'api_test_upload_not_confirmed',
+    logger: {
+      logFile: 'D:/tmp/log.txt',
+    },
+  });
+
+  let selectionChecks = 0;
+  const uploadCalls = [];
+  session.sourceImagePath = 'D:/tmp/source.png';
+  session._hasUploadSelection = async () => {
+    selectionChecks += 1;
+    return false;
+  };
+  session.uploadSourceImage = async (filePath) => {
+    uploadCalls.push(filePath);
+  };
+
+  await assert.rejects(
+    () => session.ensureSourceImageReady(),
+    /UPLOAD_NOT_CONFIRMED: Grok did not retain the source image before submit/,
+  );
+
+  assert.equal(selectionChecks, 3);
+  assert.deepEqual(uploadCalls, [
+    'D:/tmp/source.png',
+    'D:/tmp/source.png',
+  ]);
 });
 
 test('initialize falls back to an isolated worker profile when the shared Chrome profile is locked', async () => {

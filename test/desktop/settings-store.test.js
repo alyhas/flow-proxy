@@ -40,6 +40,7 @@ test('desktop settings store returns structured defaults with masked secrets', a
   assert.equal(masked.proxy.headless, true);
   assert.equal(masked.proxy.warmSessionsEnabled, true);
   assert.equal(masked.proxy.warmSessionIdleTtlMs, 1800000);
+  assert.equal(masked.proxy.videoGenerationTimeoutMs, 300000);
   assert.equal(masked.proxy.hasApiToken, false);
   assert.equal('apiToken' in masked.proxy, false);
   assert.equal(masked.tunnel.tunnelName, '');
@@ -69,6 +70,7 @@ test('desktop settings store separates secrets from public config and builds pro
       headless: false,
       warmSessionsEnabled: false,
       warmSessionIdleTtlMs: 900000,
+      videoGenerationTimeoutMs: 420000,
     },
     tunnel: {
       tunnelName: 'grok-local-proxy',
@@ -88,6 +90,7 @@ test('desktop settings store separates secrets from public config and builds pro
   assert.equal(masked.proxy.headless, false);
   assert.equal(masked.proxy.warmSessionsEnabled, false);
   assert.equal(masked.proxy.warmSessionIdleTtlMs, 900000);
+  assert.equal(masked.proxy.videoGenerationTimeoutMs, 420000);
   assert.equal('apiToken' in masked.proxy, false);
   assert.equal(fullSettings.proxy.apiToken, 'desktop-secret-token');
   assert.equal(proxyEnv.GROK_BATCH_API_PORT, '9001');
@@ -96,11 +99,13 @@ test('desktop settings store separates secrets from public config and builds pro
   assert.equal(proxyEnv.GROK_BATCH_API_HEADLESS, 'false');
   assert.equal(proxyEnv.GROK_BATCH_API_WARM_SESSIONS_ENABLED, 'false');
   assert.equal(proxyEnv.GROK_BATCH_API_WARM_SESSION_IDLE_TTL_MS, '900000');
+  assert.equal(proxyEnv.GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS, '420000');
   assert.equal(proxyEnv.GROK_BATCH_API_DATA_DIR, path.join(rootDir, 'api-data'));
   assert.equal(persistedConfig.proxy.defaultAccountAlias, 'local-smoke');
   assert.equal(persistedConfig.proxy.headless, false);
   assert.equal(persistedConfig.proxy.warmSessionsEnabled, false);
   assert.equal(persistedConfig.proxy.warmSessionIdleTtlMs, 900000);
+  assert.equal(persistedConfig.proxy.videoGenerationTimeoutMs, 420000);
   assert.equal('apiToken' in persistedConfig.proxy, false);
   assert.equal(persistedSecrets.proxy.apiToken, 'desktop-secret-token');
 });

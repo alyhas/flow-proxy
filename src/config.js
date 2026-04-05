@@ -43,6 +43,20 @@ function getChromeUserDataDir() {
   }
 }
 
+function getPositiveIntegerEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isNaN(parsed) || parsed < 1) {
+    return fallback;
+  }
+
+  return parsed;
+}
+
 export const config = {
   // Paths
   PROJECT_ROOT: path.resolve(__dirname, '..'),
@@ -53,7 +67,7 @@ export const config = {
   CACHE_DIR: path.resolve(__dirname, '..', 'cache'),
 
   // Timeouts (milliseconds)
-  VIDEO_GENERATION_TIMEOUT: 120000, // 120 seconds (increased for higher resolutions/durations)
+  VIDEO_GENERATION_TIMEOUT: getPositiveIntegerEnv('GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS', 300000), // 300 seconds default for slower Grok runs
   IMAGE_GENERATION_TIMEOUT: 300000, // 5 minutes for slower blank-canvas image generations
   PAGE_LOAD_TIMEOUT: 30000,
   ELEMENT_WAIT_TIMEOUT: parseInt(process.env.ELEMENT_WAIT_TIMEOUT, 10) || 30000, // 30 seconds (configurable via env var)
@@ -118,6 +132,7 @@ export const selectors = {
   SUBMIT_BUTTON: 'button[aria-label="Submit"], button[title="Submit"]',
   UPLOAD_BUTTON: 'button[aria-label="Upload"], button[title="Upload"]',
   UPLOAD_FILE_INPUT: 'input[type="file"][accept*="image"]',
+  REMOVE_UPLOADED_IMAGE_BUTTON: 'button[aria-label="Remove image"], button[title="Remove image"]',
   MODE_IMAGE_BUTTON: 'button:has-text("Image")',
   MODE_VIDEO_BUTTON: 'button:has-text("Video")',
   ASPECT_RATIO_BUTTON: 'button[aria-label="Aspect Ratio"]',

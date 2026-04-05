@@ -70,11 +70,11 @@ export class TextToVideoController extends BaseGenerationController {
 
 export class ImageToImageController extends BaseGenerationController {
   async run() {
-    await this.onStage('uploading');
-    await this.session.uploadSourceImage(this.request.source.filePath);
     await this.session.selectMode('image');
     await this.session.setPrompt(this.request.prompt);
     await this.applyOptionalRatio();
+    await this.onStage('uploading');
+    await this.session.uploadSourceImage(this.request.source.filePath);
 
     return this.generateImage();
   }
@@ -82,8 +82,6 @@ export class ImageToImageController extends BaseGenerationController {
 
 export class ImageToVideoController extends BaseGenerationController {
   async run() {
-    await this.onStage('uploading');
-    await this.session.uploadSourceImage(this.request.source.filePath);
     await this.session.selectMode('video');
     await this.session.setPrompt(this.request.prompt);
     await this.applyOptionalRatio();
@@ -93,6 +91,8 @@ export class ImageToVideoController extends BaseGenerationController {
     if (this.request.quality) {
       await this.session.selectQuality(this.request.quality);
     }
+    await this.onStage('uploading');
+    await this.session.uploadSourceImage(this.request.source.filePath);
 
     return this.generateVideo();
   }
