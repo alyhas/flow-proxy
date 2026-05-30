@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Google Flow Operator Console</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #0b0b0c;
+        color: #f4f2ee;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #0b0b0c;
+      }
+
+      main {
+        display: grid;
+        gap: 24px;
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 48px 32px;
+      }
+
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 24px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 32px;
+        font-weight: 680;
+        letter-spacing: 0;
+      }
+
+      p {
+        color: #b8b4aa;
+        line-height: 1.55;
+        margin: 8px 0 0;
+      }
+
+      .status {
+        border: 1px solid #303034;
+        border-radius: 8px;
+        padding: 20px;
+        background: #151518;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .metric {
+        border: 1px solid #2a2a2d;
+        border-radius: 8px;
+        padding: 16px;
+        background: #101012;
+      }
+
+      .label {
+        display: block;
+        color: #8e8a82;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: .08em;
+      }
+
+      .value {
+        display: block;
+        margin-top: 10px;
+        font-size: 18px;
+        font-weight: 650;
+      }
+
+      code {
+        background: #202024;
+        border-radius: 6px;
+        padding: 3px 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Google Flow Operator Console</h1>
+          <p>Standalone Flow proxy runtime. This console is separate from the Grok batch runner.</p>
+        </div>
+      </header>
+
+      <section class="status">
+        <span class="label">Proxy</span>
+        <span class="value" id="proxy-url">Checking...</span>
+        <p id="proxy-detail"></p>
+      </section>
+
+      <section class="grid">
+        <div class="metric">
+          <span class="label">Service</span>
+          <span class="value" id="service">...</span>
+        </div>
+        <div class="metric">
+          <span class="label">Active Jobs</span>
+          <span class="value" id="active-jobs">...</span>
+        </div>
+        <div class="metric">
+          <span class="label">Status</span>
+          <span class="value" id="status">...</span>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(location.search);
+      const host = params.get('host') || '127.0.0.1';
+      const port = params.get('port') || '8797';
+      const baseUrl = `http://${host}:${port}`;
+      document.getElementById('proxy-url').textContent = baseUrl;
+
+      async function refresh() {
+        try {
+          const response = await fetch(`${baseUrl}/health`);
+          const health = await response.json();
+          document.getElementById('service').textContent = health.service || 'unknown';
+          document.getElementById('active-jobs').textContent = String(health.activeJobs ?? 0);
+          document.getElementById('status').textContent = health.status || 'unknown';
+          document.getElementById('proxy-detail').innerHTML = `Submit jobs to <code>${baseUrl}/v1/flow/videos/from-image</code>.`;
+        } catch (error) {
+          document.getElementById('service').textContent = 'unreachable';
+          document.getElementById('active-jobs').textContent = '0';
+          document.getElementById('status').textContent = 'starting';
+          document.getElementById('proxy-detail').textContent = error.message;
+        }
+      }
+
+      refresh();
+      setInterval(refresh, 2500);
+    </script>
+  </body>
+</html>

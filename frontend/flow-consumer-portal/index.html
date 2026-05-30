@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Google Flow External Consumer Portal</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0d0f12;
+      color: #f3f5f7;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0d0f12;
+    }
+
+    main {
+      width: min(1180px, calc(100vw - 32px));
+      margin: 0 auto;
+      padding: 28px 0;
+    }
+
+    header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      padding-bottom: 22px;
+      border-bottom: 1px solid #252a31;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+
+    .subtitle {
+      margin: 8px 0 0;
+      color: #9aa4af;
+      font-size: 14px;
+    }
+
+    .status-pill {
+      border: 1px solid #304255;
+      background: #151a20;
+      color: #d7e6f7;
+      border-radius: 999px;
+      padding: 8px 12px;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 430px) minmax(0, 1fr);
+      gap: 24px;
+      margin-top: 24px;
+      align-items: start;
+    }
+
+    form,
+    .panel {
+      border: 1px solid #252a31;
+      background: #14171c;
+      border-radius: 8px;
+    }
+
+    form {
+      padding: 18px;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      color: #b9c2cc;
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    input[type="file"],
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid #333a44;
+      background: #0f1216;
+      color: #f3f5f7;
+      border-radius: 6px;
+      font: inherit;
+    }
+
+    input[type="file"],
+    select {
+      min-height: 42px;
+      padding: 9px 10px;
+    }
+
+    textarea {
+      min-height: 150px;
+      resize: vertical;
+      line-height: 1.45;
+      padding: 12px;
+    }
+
+    .field {
+      margin-bottom: 16px;
+    }
+
+    .preview {
+      width: 100%;
+      aspect-ratio: 9 / 16;
+      border: 1px dashed #39424f;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      background: #0b0d10;
+      color: #737f8d;
+      font-size: 13px;
+    }
+
+    .preview img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #050607;
+    }
+
+    button {
+      width: 100%;
+      height: 44px;
+      border: 0;
+      border-radius: 6px;
+      background: #e8eef8;
+      color: #11151b;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .panel {
+      min-height: 520px;
+      padding: 18px;
+    }
+
+    .panel h2 {
+      margin: 0 0 14px;
+      font-size: 15px;
+      letter-spacing: 0;
+    }
+
+    .timeline {
+      display: grid;
+      gap: 10px;
+    }
+
+    .event {
+      border: 1px solid #262d36;
+      background: #101318;
+      border-radius: 6px;
+      padding: 12px;
+    }
+
+    .event-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      font-weight: 750;
+      color: #eff4fa;
+    }
+
+    .event-time {
+      color: #7f8b98;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    pre {
+      margin: 10px 0 0;
+      overflow: auto;
+      white-space: pre-wrap;
+      color: #b7c4d1;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .empty {
+      color: #7f8b98;
+      font-size: 13px;
+    }
+
+    .result-link {
+      color: #8ab4f8;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 860px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      header {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Google Flow External Consumer Portal</h1>
+        <p class="subtitle">Uploads a local image to this portal, then calls the standalone Flow proxy like an external client.</p>
+      </div>
+      <div class="status-pill" id="health">Checking proxy</div>
+    </header>
+
+    <section class="layout">
+      <form id="generation-form">
+        <div class="field">
+          <label for="image">Product photo</label>
+          <input id="image" name="image" type="file" accept="image/png,image/jpeg,image/webp" required>
+        </div>
+
+        <div class="field">
+          <div class="preview" id="preview">No image selected</div>
+        </div>
+
+        <div class="field">
+          <label for="model">Model</label>
+          <select id="model" name="model">
+            <option value="veo3.1-fast">Veo 3.1 Fast</option>
+            <option value="omni-flash">Omni Flash</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="prompt">Prompt</label>
+          <textarea id="prompt" name="prompt" required>Create a polished vertical product video from the uploaded product image. Keep the original packaging readable, use a slow camera push-in, glossy studio lighting, subtle reflections, and no extra text.</textarea>
+        </div>
+
+        <button id="submit" type="submit">Send To Flow Proxy</button>
+      </form>
+
+      <section class="panel">
+        <h2>Request Trace</h2>
+        <div class="timeline" id="timeline">
+          <div class="empty">Submit a request to see portal upload, proxy job creation, and polling events.</div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script>
+    const form = document.querySelector('#generation-form');
+    const imageInput = document.querySelector('#image');
+    const preview = document.querySelector('#preview');
+    const timeline = document.querySelector('#timeline');
+    const submitButton = document.querySelector('#submit');
+    const health = document.querySelector('#health');
+
+    function now() {
+      return new Date().toLocaleTimeString();
+    }
+
+    function setTimelineEmpty() {
+      timeline.innerHTML = '<div class="empty">Submit a request to see portal upload, proxy job creation, and polling events.</div>';
+    }
+
+    function addEvent(title, detail) {
+      if (timeline.querySelector('.empty')) {
+        timeline.innerHTML = '';
+      }
+      const event = document.createElement('div');
+      event.className = 'event';
+      const rendered = typeof detail === 'string' ? detail : JSON.stringify(detail, null, 2);
+      event.innerHTML = `
+        <div class="event-title"><span>${title}</span><span class="event-time">${now()}</span></div>
+        <pre></pre>
+      `;
+      event.querySelector('pre').textContent = rendered;
+      timeline.prepend(event);
+    }
+
+    async function refreshHealth() {
+      try {
+        const response = await fetch('/health');
+        const body = await response.json();
+        health.textContent = body.proxy?.status === 'ok' ? 'Portal + proxy online' : 'Portal online, proxy unavailable';
+      } catch {
+        health.textContent = 'Portal health unavailable';
+      }
+    }
+
+    imageInput.addEventListener('change', () => {
+      const file = imageInput.files && imageInput.files[0];
+      if (!file) {
+        preview.textContent = 'No image selected';
+        return;
+      }
+
+      const url = URL.createObjectURL(file);
+      preview.innerHTML = '';
+      const img = document.createElement('img');
+      img.alt = file.name;
+      img.src = url;
+      preview.appendChild(img);
+    });
+
+    async function pollJob(jobId) {
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const response = await fetch(`/portal/flow/jobs/${encodeURIComponent(jobId)}`);
+        const body = await response.json();
+        addEvent(`Proxy job ${body.status || response.status}`, body);
+        if (body.status && body.status !== 'running') {
+          if (body.result?.projectUrl) {
+            addEvent('Flow project', body.result.projectUrl);
+          }
+          return body;
+        }
+      }
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submitButton.disabled = true;
+      setTimelineEmpty();
+      addEvent('Portal request started', {
+        model: form.model.value,
+        file: imageInput.files?.[0]?.name || null,
+      });
+
+      try {
+        const formData = new FormData(form);
+        const response = await fetch('/portal/flow/videos/from-image', {
+          method: 'POST',
+          body: formData,
+        });
+        const body = await response.json();
+        addEvent(`Portal response ${response.status}`, body);
+        if (!response.ok) {
+          return;
+        }
+        await pollJob(body.id);
+      } catch (error) {
+        addEvent('Portal request failed', error.message);
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
+
+    refreshHealth();
+    setInterval(refreshHealth, 10000);
+  </script>
+</body>
+</html>

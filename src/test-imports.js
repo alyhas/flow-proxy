@@ -15,6 +15,11 @@ import config, { selectors } from './config.js';
 import { createDesktopSettingsStore } from '../frontend/desktop/config-store.js';
 import { createDesktopController } from '../frontend/desktop/controller.js';
 import { filterJobsForView } from '../frontend/desktop/renderer/view-model.js';
+import { selectNewestImageFromDownloads } from './flow/downloads-image.js';
+import { GoogleFlowAutomation, buildFlowLaunchOptions } from './flow/google-flow-automation.js';
+import { createFlowProxyHandler, startFlowProxyServer } from './flow/flow-proxy-server.js';
+import { createFlowConsumerPortalHandler, startFlowConsumerPortalServer } from './flow/consumer-portal-server.js';
+import { resolveFlowDesktopSettings } from '../frontend/flow-desktop/config.js';
 
 console.log('All imports successful');
 console.log('Config loaded:', {
@@ -27,4 +32,8 @@ console.log('Config loaded:', {
 console.log('Selectors loaded:', Object.keys(selectors).length, 'selectors');
 console.log('Parallel modules loaded: ParallelRunner, ParallelWorker, FileLock');
 console.log('Desktop modules loaded:', typeof createDesktopSettingsStore, typeof createDesktopController, typeof filterJobsForView);
+console.log('Google Flow modules loaded:', typeof selectNewestImageFromDownloads, typeof GoogleFlowAutomation, typeof buildFlowLaunchOptions);
+console.log('Google Flow proxy loaded:', typeof createFlowProxyHandler, typeof startFlowProxyServer);
+console.log('Google Flow consumer portal loaded:', typeof createFlowConsumerPortalHandler, typeof startFlowConsumerPortalServer);
+console.log('Google Flow desktop loaded:', typeof resolveFlowDesktopSettings);
 console.log('\nCode structure is valid!\n');

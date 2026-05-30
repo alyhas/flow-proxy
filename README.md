@@ -64,6 +64,27 @@ For detailed guides:
 
 See [docs/rest-api.md](docs/rest-api.md) for trusted-client API setup and request examples.
 
+## Google Flow Simple Video Automation
+
+The CLI can also run a headed, non-agent Google Flow image-to-video smoke run:
+
+```bash
+npm run flow:auth
+npm run flow:run -- --keep-open-ms 15000
+```
+
+It creates a Flow project, disables `Agent`, keeps `Ingredients`, selects `9:16`, `1x`, and `Veo 3.1 - Fast`, uploads the newest supported image from your Downloads folder through the bottom composer picker, and writes evidence under `output/google-flow/`.
+
+To prove the proxy contract from outside the runner, start the Flow desktop/proxy and the local consumer portal:
+
+```powershell
+$env:GOOGLE_FLOW_PROXY_TOKEN = 'flow-local-dev'
+npm run flow:desktop
+npm run flow:portal
+```
+
+Open `http://127.0.0.1:8798`, upload a product photo, enter a prompt, choose `veo3.1-fast` or `omni-flash`, and submit. The portal saves the uploaded file locally, calls `POST /v1/flow/videos/from-image` on the standalone Flow proxy, polls the returned job through `GET /portal/flow/jobs/:jobId`, and stores the downloaded generated video as `generated-video-1.mp4` inside the run evidence directory. See [docs/google-flow.md](docs/google-flow.md).
+
 ## Commands
 
 ```bash

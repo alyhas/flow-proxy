@@ -11,6 +11,25 @@ import {
   mergeStartRunOptionsWithConfig,
 } from './core/cli-run-options.js';
 import { createRunService } from './core/run-service.js';
+import { selectNewestImageFromDownloads } from './flow/downloads-image.js';
+import {
+  buildDefaultFlowProfileDir,
+  defaultDownloadsDir,
+  defaultSimpleVideoSettings,
+  openGoogleFlowLoginSession,
+  runGoogleFlowImageToVideo,
+} from './flow/google-flow-automation.js';
+import {
+  DEFAULT_FLOW_PROXY_HOST,
+  DEFAULT_FLOW_PROXY_PORT,
+  startFlowProxyServer,
+} from './flow/flow-proxy-server.js';
+import {
+  DEFAULT_FLOW_CONSUMER_HOST,
+  DEFAULT_FLOW_CONSUMER_PORT,
+  createFlowConsumerPortalHandler,
+  startFlowConsumerPortalServer,
+} from './flow/consumer-portal-server.js';
 import config from './config.js';
 
 const program = new Command();
@@ -46,6 +65,18 @@ async function getCodeVersionLabel() {
   if (pkgVersion) return `v${pkgVersion}`;
   if (hash) return hash.slice(0, 7);
   return 'unknown';
+}
+
+function resolveCliPath(value) {
+  return path.resolve(String(value));
+}
+
+function parsePositiveIntegerOption(value, name) {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
 }
 
 program
@@ -240,6 +271,150 @@ autorun
       await runner.start();
     } catch (error) {
       console.error(chalk.red(`\n✗ Error: ${error.message}\n`));
+      process.exit(1);
+    }
+  });
+
+/**
+ * Google Flow commands
+ */
+const flow = program.command('flow').description('Google Flow simple video automation');
+
+flow
+  .command('auth')
+  .description('Open a headed Google Flow browser to prepare the persistent profile')
+  .option('--profile-dir <path>', 'Persistent Chrome profile directory', buildDefaultFlowProfileDir())
+  .action(async (options) => {
+    try {
+      const profileDir = resolveCliPath(options.profileDir);
+      await openGoogleFlowLoginSession({
+        profileDir,
+        logger: console,
+      });
+      console.log(chalk.green('\nGoogle Flow profile setup complete.\n'));
+    } catch (error) {
+      console.error(chalk.red(`\nError: ${error.message}\n`));
+      process.exit(1);
+    }
+  });
+
+flow
+  .command('run')
+  .description('Create a non-agent Google Flow image-to-video generation from a Downloads image')
+  .option('--image <path>', 'Source image path. Defaults to the newest supported image in --downloads-dir')
+  .option('--downloads-dir <path>', 'Directory to scan when --image is omitted', defaultDownloadsDir())
+  .option('--prompt <text>', 'Video prompt sent to Flow', 'cinematic vertical product video, gentle camera push in, natural motion, clean studio lighting')
+  .option('--profile-dir <path>', 'Persistent Chrome profile directory', buildDefaultFlowProfileDir())
+  .option('--output-dir <path>', 'Evidence output directory', path.join(config.PROJECT_ROOT, 'output', 'google-flow'))
+  .option('--timeout-ms <number>', 'Video generation timeout in milliseconds', String(config.VIDEO_GENERATION_TIMEOUT))
+  .option('--auth-wait-ms <number>', 'How long to wait for manual Google login if needed', String(10 * 60 * 1000))
+  .option('--ratio <ratio>', 'Simple video ratio', defaultSimpleVideoSettings.ratio)
+  .option('--count <count>', 'Simple video generation count', defaultSimpleVideoSettings.count)
+  .option('--model <name>', 'Simple video model', defaultSimpleVideoSettings.model)
+  .option('--keep-open', 'Keep the headed browser open after the run until Ctrl+C', false)
+  .option('--keep-open-ms <number>', 'Keep the headed browser open this many ms after the run', '0')
+  .action(async (options) => {
+    try {
+      const downloadsDir = resolveCliPath(options.downloadsDir);
+      const sourceImage = options.image
+        ? resolveCliPath(options.image)
+        : await selectNewestImageFromDownloads(downloadsDir);
+      const profileDir = resolveCliPath(options.profileDir);
+      const outputDir = resolveCliPath(options.outputDir);
+      const timeoutMs = parsePositiveIntegerOption(options.timeoutMs, '--timeout-ms');
+      const authWaitMs = parsePositiveIntegerOption(options.authWaitMs, '--auth-wait-ms');
+      const keepOpenMs = Number.parseInt(options.keepOpenMs, 10) || 0;
+      const simpleVideoSettings = {
+        sourceMode: defaultSimpleVideoSettings.sourceMode,
+        ratio: options.ratio,
+        count: options.count,
+        model: options.model,
+      };
+
+      console.log(chalk.blue('\nStarting Google Flow simple video run...\n'));
+      console.log(chalk.gray('Mode: non-agent simple video'));
+      console.log(chalk.gray(`Settings: ${simpleVideoSettings.sourceMode}, ${simpleVideoSettings.ratio}, ${simpleVideoSettings.count}, ${simpleVideoSettings.model}`));
+      console.log(chalk.gray(`Source image: ${sourceImage}`));
+      console.log(chalk.gray(`Profile: ${profileDir}`));
+      console.log(chalk.gray(`Evidence output: ${outputDir}`));
+      console.log('');
+
+      const result = await runGoogleFlowImageToVideo({
+        imagePath: sourceImage,
+        prompt: options.prompt,
+        profileDir,
+        outputDir,
+        timeoutMs,
+        authWaitMs,
+        keepOpen: Boolean(options.keepOpen),
+        keepOpenMs,
+        simpleVideoSettings,
+        logger: console,
+      });
+
+      console.log(chalk.green('\nGoogle Flow video generation completed.\n'));
+      console.log(chalk.gray(`Project: ${result.projectUrl || 'unknown'}`));
+      console.log(chalk.gray(`Result: ${result.resultPath || 'result.json'}`));
+      console.log('');
+    } catch (error) {
+      console.error(chalk.red(`\nError: ${error.message}\n`));
+      process.exit(1);
+    }
+  });
+
+flow
+  .command('proxy')
+  .description('Start the standalone Google Flow proxy')
+  .option('--host <host>', 'Google Flow proxy host', DEFAULT_FLOW_PROXY_HOST)
+  .option('--port <number>', 'Google Flow proxy port', String(DEFAULT_FLOW_PROXY_PORT))
+  .option('--token <token>', 'Bearer token for /v1/flow/* routes', process.env.GOOGLE_FLOW_PROXY_TOKEN || '')
+  .option('--profile-dir <path>', 'Persistent Google Flow Chrome profile directory', buildDefaultFlowProfileDir())
+  .option('--downloads-dir <path>', 'Downloads directory used when request imagePath is omitted', defaultDownloadsDir())
+  .option('--output-dir <path>', 'Evidence output directory', path.join(config.PROJECT_ROOT, 'output', 'google-flow'))
+  .option('--keep-open', 'Keep the headed Flow browser open after each proxy generation job', process.env.GOOGLE_FLOW_KEEP_OPEN === 'true')
+  .action(async (options) => {
+    try {
+      process.env.GOOGLE_FLOW_PROXY_TOKEN = options.token || '';
+      process.env.GOOGLE_FLOW_PROFILE_DIR = resolveCliPath(options.profileDir);
+      process.env.GOOGLE_FLOW_DOWNLOADS_DIR = resolveCliPath(options.downloadsDir);
+      process.env.GOOGLE_FLOW_OUTPUT_DIR = resolveCliPath(options.outputDir);
+      process.env.GOOGLE_FLOW_KEEP_OPEN = options.keepOpen ? 'true' : 'false';
+
+      await startFlowProxyServer({
+        host: options.host,
+        port: parsePositiveIntegerOption(options.port, '--port'),
+        logger: console,
+      });
+    } catch (error) {
+      console.error(chalk.red(`\nError: ${error.message}\n`));
+      process.exit(1);
+    }
+  });
+
+flow
+  .command('portal')
+  .description('Start the local Google Flow external-consumer portal')
+  .option('--host <host>', 'Consumer portal host', DEFAULT_FLOW_CONSUMER_HOST)
+  .option('--port <number>', 'Consumer portal port', String(DEFAULT_FLOW_CONSUMER_PORT))
+  .option('--proxy-url <url>', 'Google Flow proxy base URL', `http://${DEFAULT_FLOW_PROXY_HOST}:${DEFAULT_FLOW_PROXY_PORT}`)
+  .option('--token <token>', 'Bearer token for the Flow proxy', process.env.GOOGLE_FLOW_PROXY_TOKEN || '')
+  .option('--upload-dir <path>', 'Directory where portal uploads are stored', path.join(config.PROJECT_ROOT, 'uploads', 'flow-consumer'))
+  .action(async (options) => {
+    try {
+      process.env.GOOGLE_FLOW_PROXY_TOKEN = options.token || '';
+
+      await startFlowConsumerPortalServer({
+        host: options.host,
+        port: parsePositiveIntegerOption(options.port, '--port'),
+        handler: createFlowConsumerPortalHandler({
+          flowProxyBaseUrl: options.proxyUrl,
+          flowProxyToken: options.token || '',
+          uploadDir: resolveCliPath(options.uploadDir),
+        }),
+        logger: console,
+      });
+    } catch (error) {
+      console.error(chalk.red(`\nError: ${error.message}\n`));
       process.exit(1);
     }
   });
