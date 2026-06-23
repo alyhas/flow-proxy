@@ -8,6 +8,8 @@ logs/
 cache/
 autorun-configs/
 downloads/
+api-data/flow/
+output/google-flow/
 .worktrees/
 jobs
 # User-specific config files (may contain account info, permalinks, prompts)

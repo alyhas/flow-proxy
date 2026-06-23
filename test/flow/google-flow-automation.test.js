@@ -16,7 +16,7 @@ async function loadGoogleFlowModule() {
   }
 }
 
-function createFakeLocator({ label, calls, visible = true, enabled = true, count = 1, attrs = {} }) {
+function createFakeLocator({ label, calls, visible = true, enabled = true, count = 1, attrs = {}, onClick = null }) {
   return {
     label,
     async count() {
@@ -24,6 +24,7 @@ function createFakeLocator({ label, calls, visible = true, enabled = true, count
     },
     async click() {
       calls.push(['click', label]);
+      await onClick?.();
     },
     async fill(value) {
       calls.push(['fill', label, value]);
@@ -124,6 +125,9 @@ function createFakePage() {
     },
     async evaluate(callback) {
       const source = callback.toString();
+      if (source.includes('getComputedStyle') && source.includes('Agent')) {
+        return false;
+      }
       calls.push(['evaluate', source.includes('document.querySelectorAll') ? 'dom' : 'metadata']);
       if (source.includes('includes(needle)')) {
         return false;
@@ -162,6 +166,111 @@ function createFakePage() {
         };
       }
 
+      const key = `role:${role}:${name}`;
+      return locators[key] || createFakeLocator({ label: key, calls, count: 0, visible: false });
+    },
+    locator(selector) {
+      return locators[`locator:${selector}`] || createFakeLocator({ label: `locator:${selector}`, calls, count: 0, visible: false });
+    },
+  };
+}
+
+function createCurrentAgentStartupPage() {
+  const calls = [];
+  const state = {
+    panelVisible: true,
+    agentVisible: false,
+    agentActive: true,
+  };
+  const closeButton = createFakeLocator({
+    label: 'agent panel close',
+    calls,
+    onClick() {
+      state.panelVisible = false;
+      state.agentVisible = true;
+    },
+  });
+  const agentButton = createFakeLocator({
+    label: 'active agent toggle',
+    calls,
+    onClick() {
+      state.agentActive = false;
+    },
+  });
+
+  return {
+    calls,
+    async waitForTimeout(timeoutMs) {
+      calls.push(['waitForTimeout', timeoutMs]);
+    },
+    async evaluate(callback) {
+      const source = callback.toString();
+      if (source.includes('Untitled session') || source.includes('What would you like to do?')) {
+        return state.panelVisible;
+      }
+      if (source.includes('getComputedStyle') && source.includes('Agent')) {
+        return state.agentVisible && state.agentActive;
+      }
+      return false;
+    },
+    keyboard: {
+      async press(key) {
+        calls.push(['press', key]);
+      },
+    },
+    getByRole(role, options = {}) {
+      const name = options.name?.toString?.() ?? String(options.name);
+      if (role === 'button' && name === '/^Close$/i') {
+        return closeButton;
+      }
+      if (role === 'button' && name === '/close/i') {
+        return createFakeLocator({ label: 'secondary close', calls, count: 0, visible: false });
+      }
+      if (role === 'button' && name === '/^Agent$/i') {
+        return state.agentVisible
+          ? agentButton
+          : createFakeLocator({ label: 'active agent toggle', calls, count: 0, visible: false });
+      }
+      return createFakeLocator({ label: `role:${role}:${name}`, calls, count: 0, visible: false });
+    },
+    locator(selector) {
+      return createFakeLocator({ label: `locator:${selector}`, calls, count: 0, visible: false });
+    },
+  };
+}
+
+function createCurrentFlowSettingsPanelPage() {
+  const calls = [];
+  const locators = {
+    'role:button:/(Nano Banana|Video|Veo|Omni|Settings)/i': createFakeLocator({ label: 'composer settings', calls }),
+    'role:tab:/Video/i': createFakeLocator({ label: 'legacy video tab', calls, count: 0, visible: false }),
+    'role:tab:/Ingredients/i': createFakeLocator({ label: 'legacy ingredients tab', calls, count: 0, visible: false }),
+    'role:tab:/9:16/i': createFakeLocator({ label: 'video 9:16 tab', calls }),
+    'role:tab:/^1x$/i': createFakeLocator({ label: 'video 1x tab', calls }),
+    'role:button:/(Omni|Veo 3\\.1|Nano Banana).*arrow_drop_down/i': createFakeLocator({ label: 'video model dropdown', calls }),
+    'role:menuitem:/Veo 3\\.1 - Fast/i': createFakeLocator({ label: 'veo fast model', calls }),
+    'role:button:/^Save$/i': createFakeLocator({ label: 'settings save', calls }),
+  };
+
+  return {
+    calls,
+    async waitForTimeout(timeoutMs) {
+      calls.push(['waitForTimeout', timeoutMs]);
+    },
+    async evaluate(callback, arg) {
+      const source = callback.toString();
+      if (source.includes('document.body?.innerText')) {
+        return arg === 'Video generation default';
+      }
+      return false;
+    },
+    keyboard: {
+      async press(key) {
+        calls.push(['press', key]);
+      },
+    },
+    getByRole(role, options = {}) {
+      const name = options.name?.toString?.() ?? String(options.name);
       const key = `role:${role}:${name}`;
       return locators[key] || createFakeLocator({ label: key, calls, count: 0, visible: false });
     },
@@ -237,6 +346,65 @@ test('GoogleFlowAutomation disables Agent, selects simple video mode, uploads an
     '08-video-ready',
     'result:completed',
   ]);
+});
+
+test('GoogleFlowAutomation closes the current Agent panel and disables the exposed active Agent toggle', async () => {
+  const { GoogleFlowAutomation } = await loadGoogleFlowModule();
+
+  assert.equal(typeof GoogleFlowAutomation, 'function');
+
+  const page = createCurrentAgentStartupPage();
+  const automation = new GoogleFlowAutomation({
+    page,
+    evidenceWriter: {
+      async capture() {
+        return {};
+      },
+    },
+    logger: { info() {} },
+  });
+
+  const disabled = await automation._disableAgentMode(100);
+
+  assert.equal(disabled, true);
+  assert.deepEqual(
+    page.calls.filter(([name]) => name === 'click'),
+    [
+      ['click', 'agent panel close'],
+      ['click', 'active agent toggle'],
+    ],
+  );
+});
+
+test('GoogleFlowAutomation selects video defaults in the current Flow settings panel without a legacy Video tab', async () => {
+  const { GoogleFlowAutomation } = await loadGoogleFlowModule();
+
+  assert.equal(typeof GoogleFlowAutomation, 'function');
+
+  const page = createCurrentFlowSettingsPanelPage();
+  const automation = new GoogleFlowAutomation({
+    page,
+    evidenceWriter: {
+      async capture() {
+        return {};
+      },
+    },
+    logger: { info() {} },
+  });
+
+  await automation._selectSimpleVideoMode(undefined, 50);
+
+  assert.deepEqual(
+    page.calls.filter(([name]) => ['click', 'press'].includes(name)),
+    [
+      ['click', 'composer settings'],
+      ['click', 'video 9:16 tab'],
+      ['click', 'video 1x tab'],
+      ['click', 'video model dropdown'],
+      ['click', 'veo fast model'],
+      ['click', 'settings save'],
+    ],
+  );
 });
 
 test('buildFlowLaunchOptions always defaults to a headed persistent Chrome context', async () => {

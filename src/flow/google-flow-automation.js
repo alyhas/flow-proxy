@@ -341,12 +341,16 @@ export class GoogleFlowAutomation {
 
   async _disableAgentMode(timeoutMs) {
     const actionTimeout = Math.min(elementActionTimeout(timeoutMs), 3000);
+    if (await this._agentPanelVisible()) {
+      await this._closeAgentPanelIfOpen(timeoutMs);
+    }
+
     const agentToggle = this.page.getByRole('button', { name: /^Agent$/i });
     const candidates = await locatorCandidates(agentToggle);
     if (candidates.length === 0) {
       return false;
     }
-    const agentComposerActive = await this._agentComposerActive();
+    const activeAgentToggleVisible = await this._activeAgentToggleVisible();
 
     for (const candidate of candidates) {
       if (!await isVisible(candidate)) {
@@ -356,7 +360,7 @@ export class GoogleFlowAutomation {
       const ariaPressed = candidate.getAttribute
         ? await candidate.getAttribute('aria-pressed').catch(() => null)
         : null;
-      const pressed = ariaPressed === 'true' || agentComposerActive;
+      const pressed = ariaPressed === 'true' || activeAgentToggleVisible;
       if (pressed) {
         try {
           await candidate.click({ timeout: actionTimeout });
@@ -375,12 +379,41 @@ export class GoogleFlowAutomation {
     return false;
   }
 
-  async _agentComposerActive() {
+  async _activeAgentToggleVisible() {
     return this.page.evaluate(() => {
-      const bodyText = document.body?.innerText || '';
-      return bodyText.includes('Agent Instructions')
-        && bodyText.includes('Settings')
-        && !/Video\s*(?:\u00b7|\u00c2\u00b7)?\s*8s/i.test(bodyText);
+      function rgbBrightness(value) {
+        const match = String(value || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+        if (!match) {
+          return null;
+        }
+        const [, red, green, blue] = match.map(Number);
+        return (red * 299 + green * 587 + blue * 114) / 1000;
+      }
+
+      const buttons = [...document.querySelectorAll('button')].reverse();
+      const agentButton = buttons.find((button) => {
+        const text = (button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
+        const rect = button.getBoundingClientRect();
+        return text === 'Agent' && rect.width > 0 && rect.height > 0;
+      });
+      if (!agentButton) {
+        return false;
+      }
+
+      if (
+        agentButton.getAttribute('aria-pressed') === 'true'
+        || agentButton.getAttribute('aria-selected') === 'true'
+      ) {
+        return true;
+      }
+
+      const style = window.getComputedStyle(agentButton);
+      const background = rgbBrightness(style.backgroundColor);
+      const foreground = rgbBrightness(style.color);
+      return background !== null
+        && foreground !== null
+        && background > 180
+        && foreground < 120;
     }).catch(() => false);
   }
 
@@ -505,13 +538,17 @@ export class GoogleFlowAutomation {
     );
     await this.page.waitForTimeout?.(500);
 
-    await this._clickRequired(
+    const selectedLegacyVideoTab = await this._clickOptional(
       this.page.getByRole('tab', { name: /Video/i }),
-      'Video tab not found in simple generation settings',
-      actionTimeout,
+      Math.min(actionTimeout, 3000),
     );
+    const currentSettingsPanel = !selectedLegacyVideoTab
+      && await this._pageTextIncludes('Video generation default');
+    if (!selectedLegacyVideoTab && !currentSettingsPanel) {
+      throw new Error('Video tab not found in simple generation settings');
+    }
 
-    if (merged.sourceMode) {
+    if (merged.sourceMode && selectedLegacyVideoTab) {
       await this._clickRequired(
         this.page.getByRole('tab', { name: new RegExp(escapeRegExp(merged.sourceMode), 'i') }),
         `Source mode "${merged.sourceMode}" not found`,
@@ -549,8 +586,30 @@ export class GoogleFlowAutomation {
       );
     }
 
-    await this.page.keyboard?.press?.('Escape').catch(() => null);
+    if (currentSettingsPanel) {
+      await this._clickRequired(
+        this.page.getByRole('button', { name: /^Save$/i }),
+        'Settings save button not found',
+        actionTimeout,
+      );
+    } else {
+      await this.page.keyboard?.press?.('Escape').catch(() => null);
+    }
     await this.page.waitForTimeout?.(500);
+  }
+
+  async _clickOptional(locator, timeoutMs) {
+    const startedAt = Date.now();
+    const actionTimeout = Math.min(elementActionTimeout(timeoutMs), 3000);
+
+    while (Date.now() - startedAt < timeoutMs) {
+      if (await clickVisibleEnabled(locator, { fromEnd: true, timeoutMs: actionTimeout })) {
+        return true;
+      }
+      await this.page.waitForTimeout?.(250);
+    }
+
+    return false;
   }
 
   async _clickRequired(locator, message, timeoutMs) {
