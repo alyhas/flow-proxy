@@ -125,6 +125,12 @@ Example autorun config (`autorun-configs/my-extend.json`):
 
 # Working Guidelines
 
+## Flow Proxy Operational Rules
+- Do not restart or change the Cloudflare tunnel unless it is unavoidable for the requested task or the tunnel itself is proven unhealthy. Most code/config changes take effect by restarting only the local Flow proxy origin.
+- Before restarting the local Flow proxy, check health and avoid interrupting active jobs. Restart only the local proxy process when a recycle is needed.
+- Do not start the consumer portal unless it is required for debugging, reproducing a UI issue, or the user explicitly asks for it.
+- Keep the Google Flow proxy on its default local origin `http://127.0.0.1:8797`. Do not move it to a different port for normal restarts.
+
 ## Before Making Changes
 1. **Read first**: Always read CLAUDE.md and any relevant architecture/documentation files before making plans or changes
 2. **Explore thoroughly**: When investigating issues, find at least 3 likely causes before concluding. Don't stop at the first plausible explanation—keep investigating until you have high confidence

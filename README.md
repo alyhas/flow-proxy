@@ -63,6 +63,14 @@ For detailed guides:
 - **[Usage Examples](docs/examples.md)** — Config files, parallel execution, auto-run
 
 See [docs/rest-api.md](docs/rest-api.md) for trusted-client API setup and request examples.
+See [docs/google-flow-api-reference.md](docs/google-flow-api-reference.md) for the Google Flow API contract, request examples, polling, job status, and error handling.
+
+The Google Flow proxy's default local origin is `http://127.0.0.1:8797`.
+Use that default for the desktop app, local proxy, and Cloudflare Tunnel origin; do not move it to another port unless there is a specific one-off debugging reason.
+
+```powershell
+npm run flow:proxy:tunnel -- --token <FLOW_API_TOKEN>
+```
 
 ## Google Flow Simple Video Automation
 
@@ -73,7 +81,7 @@ npm run flow:auth
 npm run flow:run -- --keep-open-ms 15000
 ```
 
-It creates a Flow project, disables `Agent`, keeps `Ingredients`, selects `9:16`, `1x`, and `Veo 3.1 - Fast`, uploads the newest supported image from your Downloads folder through the bottom composer picker, and writes evidence under `output/google-flow/`.
+It creates a Flow project, disables `Agent`, keeps `Ingredients`, selects the requested ratio, count, model, and duration, uploads the newest supported image from your Downloads folder through the bottom composer picker, and writes evidence under `output/google-flow/`.
 
 To prove the proxy contract from outside the runner, start the Flow desktop/proxy and the local consumer portal:
 
@@ -83,7 +91,9 @@ npm run flow:desktop
 npm run flow:portal
 ```
 
-Open `http://127.0.0.1:8798`, upload a product photo, enter a prompt, choose `veo3.1-fast` or `omni-flash`, and submit. The portal saves the uploaded file locally, calls `POST /v1/flow/videos/from-image` on the standalone Flow proxy, polls the returned job through `GET /portal/flow/jobs/:jobId`, and stores the downloaded generated video as `generated-video-1.mp4` inside the run evidence directory. See [docs/google-flow.md](docs/google-flow.md).
+Open `http://127.0.0.1:8798`, upload a product photo, enter a prompt, choose a model (`veo3.1-lite`, `veo3.1-fast`, `veo3.1-quality`, or `omni-flash`) and duration (`4s`, `6s`, `8s`, or `10s`), and submit. The portal saves the uploaded file locally, calls `POST /v1/flow/videos/from-image` on the standalone Flow proxy, polls the returned job through `GET /portal/flow/jobs/:jobId`, and stores the downloaded generated video as `generated-video-1.mp4` inside the run evidence directory. See [docs/google-flow.md](docs/google-flow.md).
+
+For consumer-side API integration details, including create-job requests, multipart uploads, polling, response schemas, and error handling, see [docs/google-flow-api-reference.md](docs/google-flow-api-reference.md).
 
 ## Commands
 
@@ -206,7 +216,7 @@ For a client-facing guide to the public Cloudflare Tunnel API, see [docs/externa
 | Problem | Solution |
 |---------|----------|
 | `AUTH_REQUIRED` | Re-run `npm start accounts add <alias>` |
-| Videos timing out | Increase `VIDEO_GENERATION_TIMEOUT` in `src/config.js` |
+| Flow videos timing out | Increase `GOOGLE_FLOW_VIDEO_GENERATION_TIMEOUT_MS` or `FLOW_VIDEO_GENERATION_TIMEOUT` in `src/config.js` |
 | Rate limited | Wait ~3 hours, then rerun |
 
 ## License

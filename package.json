@@ -21,6 +21,7 @@
     "flow:desktop": "electron frontend/flow-desktop/main.js",
     "flow:portal": "node src/cli.js flow portal",
     "flow:proxy": "node src/cli.js flow proxy",
+    "flow:proxy:tunnel": "node src/cli.js flow proxy --host 127.0.0.1",
     "flow:run": "node src/cli.js flow run",
     "test:api": "node --test test/api",
     "account:add": "node src/cli.js accounts add",

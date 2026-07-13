@@ -4,12 +4,12 @@ This repo includes a headed Google Flow automation path for a single image-to-vi
 
 ## What It Does
 
-`flow run` opens a persistent Chrome profile, waits for Google Flow to be ready, creates a new project, disables `Agent` when it is pressed, switches the simple settings to video, keeps `Ingredients`, selects `9:16`, selects `1x`, selects `Veo 3.1 - Fast`, uploads an image through the bottom composer `+` asset picker, attaches it with `Add to Prompt`, submits the prompt, waits for a video element, and writes evidence.
+`flow run` opens a persistent Chrome profile, waits for Google Flow to be ready, creates a new project, disables `Agent` when it is pressed, switches the simple settings to video, keeps `Ingredients`, selects `9:16`, selects `1x`, selects the requested model and duration, uploads an image through the bottom composer `+` asset picker, attaches it with `Add to Prompt`, submits the prompt, waits for a video element, and writes evidence.
 
 Evidence is written to:
 
 ```bash
-output/google-flow/flow_<timestamp>/
+output/google-flow/flow_<timestamp>-<suffix>/
 ```
 
 Each run stores screenshots, DOM summaries, and `result.json` with the project URL, source image name, selected settings, and detected video sources. The prompt text is not printed to the terminal; `result.json` stores only its character count.
@@ -38,6 +38,7 @@ The default simple generation settings are:
 - ratio: `9:16`
 - count: `1x`
 - model: `Veo 3.1 - Fast`
+- duration: `8s`
 
 To pin an exact image:
 
@@ -60,14 +61,23 @@ node src/cli.js flow run ^
   --ratio "9:16" ^
   --count "1x" ^
   --model "Veo 3.1 - Fast" ^
+  --duration "8s" ^
   --keep-open-ms 15000
 ```
 
 The automation intentionally does not change Flow's Agent settings panel. It only toggles the `Agent` button off in the simple prompt bar for the current project before running the plain video flow.
 
+Google's [Flow model support guide](https://support.google.com/flow/answer/16352836?hl=en) lists model and duration support by feature. The proxy exposes all configured model and duration choices, but Flow can still reject combinations that are unavailable for the current account, feature, or credit state.
+
 ## External Consumer Portal
 
 The local consumer portal proves the Flow proxy can be called from an API-style client that is separate from the browser automation. Start the headed Flow desktop app/proxy first, then start the portal:
+
+For the consumer-side API contract, including request schemas, multipart uploads, polling, job statuses, and error handling, see [google-flow-api-reference.md](google-flow-api-reference.md).
+
+The Flow proxy default local origin is `http://127.0.0.1:8797`. Keep the desktop app, local proxy, portal, and Cloudflare Tunnel origin on that port unless a one-off debugging task explicitly requires otherwise.
+
+Google Flow jobs wait up to `GOOGLE_FLOW_VIDEO_GENERATION_TIMEOUT_MS` before the proxy marks provider generation as timed out. The default is 15 minutes.
 
 ```powershell
 $env:GOOGLE_FLOW_PROXY_TOKEN = 'flow-local-dev'
@@ -85,11 +95,12 @@ The portal accepts:
 
 - a local product photo upload
 - a prompt
-- a model choice: `veo3.1-fast` or `omni-flash`
+- a model choice: `veo3.1-lite`, `veo3.1-fast`, `veo3.1-quality`, or `omni-flash`
+- a duration choice: `4s`, `6s`, `8s`, or `10s`
 
 On submit, it saves the upload under `uploads/flow-consumer/`, sends a JSON request to the Flow proxy at `POST /v1/flow/videos/from-image`, and polls `GET /portal/flow/jobs/:jobId` until the proxy reports a terminal job status. The proxy keeps the actual Google Flow browser automation isolated behind `http://127.0.0.1:8797`.
 
-Completed jobs write the full lifecycle evidence under `output/google-flow/flow_<timestamp>/`:
+Completed jobs write the full lifecycle evidence under `output/google-flow/flow_<timestamp>-<suffix>/`:
 
 - `result.json` with the source image path, Flow project URL, selected model, detected media URLs, and `downloadedVideos`
 - `generated-video-1.mp4` for the downloaded generated video
@@ -101,5 +112,6 @@ For a direct API-equivalent request without the browser page:
 curl.exe -X POST http://127.0.0.1:8798/portal/flow/videos/from-image `
   -F "image=@C:\Users\r\Downloads\product.png" `
   -F "prompt=cinematic vertical product video, gentle camera push in, premium lighting" `
-  -F "model=veo3.1-fast"
+  -F "model=veo3.1-quality" `
+  -F "duration=10s"
 ```

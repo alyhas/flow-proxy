@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_FLOW_PROXY_HOST,
   DEFAULT_FLOW_PROXY_PORT,
+  normalizeFlowDuration,
 } from './flow-proxy-server.js';
 
 export const DEFAULT_FLOW_CONSUMER_HOST = '127.0.0.1';
@@ -15,6 +16,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..', '..');
 const defaultPortalPath = path.join(projectRoot, 'frontend', 'flow-consumer-portal', 'index.html');
+const IMAGE_CONTENT_TYPES = new Map([
+  ['image/jpeg', '.jpg'],
+  ['image/jpg', '.jpg'],
+  ['image/png', '.png'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif'],
+]);
+const IMAGE_EXTENSIONS = new Set([
+  '.avif',
+  '.bmp',
+  '.gif',
+  '.heic',
+  '.heif',
+  '.jpeg',
+  '.jpg',
+  '.png',
+  '.webp',
+]);
 
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
@@ -102,8 +121,20 @@ function parseMultipart(buffer, contentType) {
   const fields = {};
   const files = {};
 
+  const appendPart = (target, fieldName, value) => {
+    if (target[fieldName] === undefined) {
+      target[fieldName] = value;
+      return;
+    }
+    if (Array.isArray(target[fieldName])) {
+      target[fieldName].push(value);
+      return;
+    }
+    target[fieldName] = [target[fieldName], value];
+  };
+
   for (const rawPart of rawParts) {
-    let part = trimMultipartBody(rawPart);
+    const part = trimMultipartBody(rawPart);
     if (part.length === 0 || part.subarray(0, 2).toString('utf8') === '--') {
       continue;
     }
@@ -114,7 +145,7 @@ function parseMultipart(buffer, contentType) {
     }
 
     const headerText = part.subarray(0, headerEnd).toString('utf8');
-    let content = trimMultipartBody(part.subarray(headerEnd + 4));
+    const content = trimMultipartBody(part.subarray(headerEnd + 4));
     const headers = Object.fromEntries(headerText.split('\r\n').map((line) => {
       const [name, ...rest] = line.split(':');
       return [name.toLowerCase(), rest.join(':').trim()];
@@ -126,13 +157,14 @@ function parseMultipart(buffer, contentType) {
     }
 
     if (disposition.filename) {
-      files[fieldName] = {
+      appendPart(files, fieldName, {
+        fieldName,
         filename: disposition.filename,
         contentType: headers['content-type'] || 'application/octet-stream',
         buffer: content,
-      };
+      });
     } else {
-      fields[fieldName] = content.toString('utf8');
+      appendPart(fields, fieldName, content.toString('utf8'));
     }
   }
 
@@ -148,9 +180,52 @@ function readRequestBuffer(req) {
   });
 }
 
-function sanitizeFileName(value) {
-  const ext = path.extname(String(value || '')).toLowerCase() || '.jpg';
-  const base = path.basename(String(value || 'upload'), ext)
+function sniffImageExtension(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return '';
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return '.jpg';
+  }
+  if (
+    buffer[0] === 0x89
+    && buffer[1] === 0x50
+    && buffer[2] === 0x4e
+    && buffer[3] === 0x47
+  ) {
+    return '.png';
+  }
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return '.webp';
+  }
+  if (buffer.subarray(0, 6).toString('ascii').startsWith('GIF')) {
+    return '.gif';
+  }
+  return '';
+}
+
+function imageUploadExtension({ filename, contentType, buffer } = {}) {
+  const originalExt = path.extname(String(filename || '')).toLowerCase();
+  if (IMAGE_EXTENSIONS.has(originalExt)) {
+    return originalExt === '.jpeg' ? '.jpg' : originalExt;
+  }
+  const normalizedContentType = String(contentType || '').split(';')[0].trim().toLowerCase();
+  return IMAGE_CONTENT_TYPES.get(normalizedContentType)
+    || sniffImageExtension(buffer)
+    || '.jpg';
+}
+
+function sanitizeFileName(value, options = {}) {
+  const originalExt = path.extname(String(value || '')).toLowerCase();
+  const ext = imageUploadExtension({
+    filename: value,
+    contentType: options.contentType,
+    buffer: options.buffer,
+  });
+  const base = path.basename(String(value || 'upload'), originalExt || ext)
     .replace(/[^a-z0-9._-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
     || 'upload';
@@ -166,9 +241,63 @@ async function savePortalUpload({ file, uploadDir }) {
   }
 
   await fs.mkdir(uploadDir, { recursive: true });
-  const filePath = path.join(uploadDir, sanitizeFileName(file.filename));
+  const filePath = path.join(uploadDir, sanitizeFileName(file.filename, {
+    contentType: file.contentType,
+    buffer: file.buffer,
+  }));
   await fs.writeFile(filePath, file.buffer);
   return filePath;
+}
+
+function isPortalImageUploadField(fieldName, file) {
+  return [
+    'image',
+    'image[]',
+    'images',
+    'images[]',
+    'file',
+    'files',
+    'files[]',
+    'referenceImages',
+    'referenceImages[]',
+  ].includes(fieldName)
+    || /^image\//i.test(String(file?.contentType || ''))
+    || /\.(avif|bmp|gif|heic|heif|jpe?g|png|webp)$/i.test(String(file?.filename || ''));
+}
+
+function portalImageFiles(files) {
+  const uploads = [];
+  for (const [fieldName, value] of Object.entries(files || {})) {
+    const list = Array.isArray(value) ? value : [value];
+    for (const file of list) {
+      if (file && isPortalImageUploadField(fieldName, file)) {
+        uploads.push(file);
+      }
+    }
+  }
+  return uploads;
+}
+
+async function savePortalUploads({ files, uploadDir, maxFiles = 3 }) {
+  const list = files.flat().filter(Boolean);
+  if (list.length === 0) {
+    const error = new Error('image upload is required');
+    error.statusCode = 400;
+    error.code = 'IMAGE_REQUIRED';
+    throw error;
+  }
+  if (list.length > maxFiles) {
+    const error = new Error(`at most ${maxFiles} images can be uploaded`);
+    error.statusCode = 400;
+    error.code = 'TOO_MANY_IMAGES';
+    throw error;
+  }
+
+  const saved = [];
+  for (const file of list) {
+    saved.push(await savePortalUpload({ file, uploadDir }));
+  }
+  return saved;
 }
 
 async function proxyJson({ url, token, method = 'GET', body, fetchImpl = fetch }) {
@@ -198,14 +327,27 @@ function assertPrompt(prompt) {
 
 function normalizePortalModel(value) {
   const model = String(value || 'veo3.1-fast').trim();
-  if (model === 'veo3.1-fast' || model === 'omni-flash') {
+  if (
+    model === 'veo3.1-lite'
+    || model === 'veo3.1-fast'
+    || model === 'veo3.1-quality'
+    || model === 'omni-flash'
+  ) {
     return model;
   }
 
-  const error = new Error('model must be either veo3.1-fast or omni-flash');
+  const error = new Error('model must be one of: veo3.1-lite, veo3.1-fast, veo3.1-quality, omni-flash');
   error.statusCode = 400;
   error.code = 'INVALID_MODEL';
   throw error;
+}
+
+function normalizePortalDuration(value) {
+  return normalizeFlowDuration(value);
+}
+
+function lastFieldValue(value) {
+  return Array.isArray(value) ? value[value.length - 1] : value;
 }
 
 export function createFlowConsumerPortalHandler({
@@ -245,11 +387,13 @@ export function createFlowConsumerPortalHandler({
       if (req.method === 'POST' && url.pathname === '/portal/flow/videos/from-image') {
         const body = await readRequestBuffer(req);
         const { fields, files } = parseMultipart(body, req.headers['content-type']);
-        const prompt = String(fields.prompt || '').trim();
-        const model = normalizePortalModel(fields.model);
+        const prompt = String(lastFieldValue(fields.prompt) || '').trim();
+        const model = normalizePortalModel(lastFieldValue(fields.model));
+        const duration = normalizePortalDuration(lastFieldValue(fields.duration));
         assertPrompt(prompt);
-        const imagePath = await savePortalUpload({
-          file: files.image,
+        const imageFiles = portalImageFiles(files);
+        const imagePaths = await savePortalUploads({
+          files: imageFiles,
           uploadDir,
         });
 
@@ -258,9 +402,11 @@ export function createFlowConsumerPortalHandler({
           token: flowProxyToken,
           method: 'POST',
           body: {
-            imagePath,
+            imagePaths,
+            image_count: imagePaths.length,
             prompt,
             model,
+            duration,
           },
           fetchImpl,
         });
@@ -268,8 +414,11 @@ export function createFlowConsumerPortalHandler({
         sendJson(res, proxyResponse.statusCode, {
           ...proxyResponse.payload,
           portal: {
-            uploadedImagePath: imagePath,
+            uploadedImagePath: imagePaths[0],
+            uploadedImagePaths: imagePaths,
+            uploadedImageCount: imagePaths.length,
             requestedModel: model,
+            requestedDuration: duration,
           },
         });
         return;

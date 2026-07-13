@@ -234,8 +234,8 @@
     <section class="layout">
       <form id="generation-form">
         <div class="field">
-          <label for="image">Product photo</label>
-          <input id="image" name="image" type="file" accept="image/png,image/jpeg,image/webp" required>
+          <label for="image">Product photos (up to 3)</label>
+          <input id="image" name="image" type="file" accept="image/png,image/jpeg,image/webp" multiple required>
         </div>
 
         <div class="field">
@@ -245,8 +245,20 @@
         <div class="field">
           <label for="model">Model</label>
           <select id="model" name="model">
-            <option value="veo3.1-fast">Veo 3.1 Fast</option>
+            <option value="veo3.1-lite">Veo 3.1 Lite</option>
+            <option value="veo3.1-fast" selected>Veo 3.1 Fast</option>
+            <option value="veo3.1-quality">Veo 3.1 Quality</option>
             <option value="omni-flash">Omni Flash</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="duration">Duration</label>
+          <select id="duration" name="duration">
+            <option value="4s">4s</option>
+            <option value="6s">6s</option>
+            <option value="8s" selected>8s</option>
+            <option value="10s">10s</option>
           </select>
         </div>
 
@@ -315,12 +327,13 @@
         return;
       }
 
-      const url = URL.createObjectURL(file);
       preview.innerHTML = '';
-      const img = document.createElement('img');
-      img.alt = file.name;
-      img.src = url;
-      preview.appendChild(img);
+      for (const selected of [...imageInput.files].slice(0, 3)) {
+        const img = document.createElement('img');
+        img.alt = selected.name;
+        img.src = URL.createObjectURL(selected);
+        preview.appendChild(img);
+      }
     });
 
     async function pollJob(jobId) {
@@ -344,7 +357,8 @@
       setTimelineEmpty();
       addEvent('Portal request started', {
         model: form.model.value,
-        file: imageInput.files?.[0]?.name || null,
+        duration: form.duration.value,
+        files: [...(imageInput.files || [])].slice(0, 3).map((file) => file.name),
       });
 
       try {

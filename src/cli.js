@@ -306,11 +306,12 @@ flow
   .option('--prompt <text>', 'Video prompt sent to Flow', 'cinematic vertical product video, gentle camera push in, natural motion, clean studio lighting')
   .option('--profile-dir <path>', 'Persistent Chrome profile directory', buildDefaultFlowProfileDir())
   .option('--output-dir <path>', 'Evidence output directory', path.join(config.PROJECT_ROOT, 'output', 'google-flow'))
-  .option('--timeout-ms <number>', 'Video generation timeout in milliseconds', String(config.VIDEO_GENERATION_TIMEOUT))
+  .option('--timeout-ms <number>', 'Video generation timeout in milliseconds', String(config.FLOW_VIDEO_GENERATION_TIMEOUT))
   .option('--auth-wait-ms <number>', 'How long to wait for manual Google login if needed', String(10 * 60 * 1000))
   .option('--ratio <ratio>', 'Simple video ratio', defaultSimpleVideoSettings.ratio)
   .option('--count <count>', 'Simple video generation count', defaultSimpleVideoSettings.count)
   .option('--model <name>', 'Simple video model', defaultSimpleVideoSettings.model)
+  .option('--duration <duration>', 'Simple video duration, such as 4s, 6s, 8s, or 10s', defaultSimpleVideoSettings.duration)
   .option('--keep-open', 'Keep the headed browser open after the run until Ctrl+C', false)
   .option('--keep-open-ms <number>', 'Keep the headed browser open this many ms after the run', '0')
   .action(async (options) => {
@@ -329,11 +330,12 @@ flow
         ratio: options.ratio,
         count: options.count,
         model: options.model,
+        duration: options.duration,
       };
 
       console.log(chalk.blue('\nStarting Google Flow simple video run...\n'));
       console.log(chalk.gray('Mode: non-agent simple video'));
-      console.log(chalk.gray(`Settings: ${simpleVideoSettings.sourceMode}, ${simpleVideoSettings.ratio}, ${simpleVideoSettings.count}, ${simpleVideoSettings.model}`));
+      console.log(chalk.gray(`Settings: ${simpleVideoSettings.sourceMode}, ${simpleVideoSettings.ratio}, ${simpleVideoSettings.count}, ${simpleVideoSettings.model}, ${simpleVideoSettings.duration}`));
       console.log(chalk.gray(`Source image: ${sourceImage}`));
       console.log(chalk.gray(`Profile: ${profileDir}`));
       console.log(chalk.gray(`Evidence output: ${outputDir}`));
@@ -370,6 +372,7 @@ flow
   .option('--token <token>', 'Bearer token for /v1/flow/* routes', process.env.GOOGLE_FLOW_PROXY_TOKEN || '')
   .option('--profile-dir <path>', 'Persistent Google Flow Chrome profile directory', buildDefaultFlowProfileDir())
   .option('--downloads-dir <path>', 'Downloads directory used when request imagePath is omitted', defaultDownloadsDir())
+  .option('--upload-dir <path>', 'Directory where API uploads are stored', path.join(config.PROJECT_ROOT, 'uploads', 'flow-api'))
   .option('--output-dir <path>', 'Evidence output directory', path.join(config.PROJECT_ROOT, 'output', 'google-flow'))
   .option('--keep-open', 'Keep the headed Flow browser open after each proxy generation job', process.env.GOOGLE_FLOW_KEEP_OPEN === 'true')
   .action(async (options) => {
@@ -377,6 +380,7 @@ flow
       process.env.GOOGLE_FLOW_PROXY_TOKEN = options.token || '';
       process.env.GOOGLE_FLOW_PROFILE_DIR = resolveCliPath(options.profileDir);
       process.env.GOOGLE_FLOW_DOWNLOADS_DIR = resolveCliPath(options.downloadsDir);
+      process.env.GOOGLE_FLOW_UPLOAD_DIR = resolveCliPath(options.uploadDir);
       process.env.GOOGLE_FLOW_OUTPUT_DIR = resolveCliPath(options.outputDir);
       process.env.GOOGLE_FLOW_KEEP_OPEN = options.keepOpen ? 'true' : 'false';
 

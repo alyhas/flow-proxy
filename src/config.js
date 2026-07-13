@@ -68,6 +68,7 @@ export const config = {
 
   // Timeouts (milliseconds)
   VIDEO_GENERATION_TIMEOUT: getPositiveIntegerEnv('GROK_BATCH_API_VIDEO_GENERATION_TIMEOUT_MS', 300000), // 300 seconds default for slower Grok runs
+  FLOW_VIDEO_GENERATION_TIMEOUT: getPositiveIntegerEnv('GOOGLE_FLOW_VIDEO_GENERATION_TIMEOUT_MS', 900000), // 15 minutes for Google Flow provider-side generation
   IMAGE_GENERATION_TIMEOUT: 300000, // 5 minutes for slower blank-canvas image generations
   PAGE_LOAD_TIMEOUT: 30000,
   ELEMENT_WAIT_TIMEOUT: parseInt(process.env.ELEMENT_WAIT_TIMEOUT, 10) || 30000, // 30 seconds (configurable via env var)
