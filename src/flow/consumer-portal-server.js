@@ -329,6 +329,7 @@ function normalizePortalModel(value) {
   const model = String(value || 'veo3.1-fast').trim();
   if (
     model === 'veo3.1-lite'
+    || model === 'veo3.1-lite-lower-priority'
     || model === 'veo3.1-fast'
     || model === 'veo3.1-quality'
     || model === 'omni-flash'
@@ -336,7 +337,7 @@ function normalizePortalModel(value) {
     return model;
   }
 
-  const error = new Error('model must be one of: veo3.1-lite, veo3.1-fast, veo3.1-quality, omni-flash');
+  const error = new Error('model must be one of: veo3.1-lite, veo3.1-lite-lower-priority, veo3.1-fast, veo3.1-quality, omni-flash');
   error.statusCode = 400;
   error.code = 'INVALID_MODEL';
   throw error;

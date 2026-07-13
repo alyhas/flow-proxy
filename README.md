@@ -91,7 +91,7 @@ npm run flow:desktop
 npm run flow:portal
 ```
 
-Open `http://127.0.0.1:8798`, upload a product photo, enter a prompt, choose a model (`veo3.1-lite`, `veo3.1-fast`, `veo3.1-quality`, or `omni-flash`) and duration (`4s`, `6s`, `8s`, or `10s`), and submit. The portal saves the uploaded file locally, calls `POST /v1/flow/videos/from-image` on the standalone Flow proxy, polls the returned job through `GET /portal/flow/jobs/:jobId`, and stores the downloaded generated video as `generated-video-1.mp4` inside the run evidence directory. See [docs/google-flow.md](docs/google-flow.md).
+Open `http://127.0.0.1:8798`, upload a product photo, enter a prompt, choose a model (`veo3.1-lite`, `veo3.1-lite-lower-priority`, `veo3.1-fast`, `veo3.1-quality`, or `omni-flash`) and duration (`4s`, `6s`, `8s`, or `10s`), and submit. The portal saves the uploaded file locally, calls `POST /v1/flow/videos/from-image` on the standalone Flow proxy, polls the returned job through `GET /portal/flow/jobs/:jobId`, and stores the downloaded generated video as `generated-video-1.mp4` inside the run evidence directory. See [docs/google-flow.md](docs/google-flow.md).
 
 For consumer-side API integration details, including create-job requests, multipart uploads, polling, response schemas, and error handling, see [docs/google-flow-api-reference.md](docs/google-flow-api-reference.md).
 

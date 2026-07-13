@@ -18,6 +18,8 @@ export const DEFAULT_FLOW_PROXY_PORT = 8797;
 export const FLOW_MODEL_PRESETS = {
   veo31lite: 'Veo 3.1 - Lite',
   veolite: 'Veo 3.1 - Lite',
+  veo31litelowerpriority: 'Veo 3.1 - Lite [Lower Priority]',
+  veolitelowerpriority: 'Veo 3.1 - Lite [Lower Priority]',
   veo31fast: 'Veo 3.1 - Fast',
   veofast: 'Veo 3.1 - Fast',
   veo31quality: 'Veo 3.1 - Quality',
@@ -1223,7 +1225,7 @@ export function normalizeFlowModel(value) {
     return matched;
   }
 
-  const error = new Error('model must be one of: veo3.1-lite, veo3.1-fast, veo3.1-quality, omni-flash');
+  const error = new Error('model must be one of: veo3.1-lite, veo3.1-lite-lower-priority, veo3.1-fast, veo3.1-quality, omni-flash');
   error.statusCode = 400;
   error.code = 'INVALID_MODEL';
   throw error;

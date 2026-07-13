@@ -321,6 +321,20 @@ function createCurrentFlowSettingsPanelPage() {
   };
 }
 
+test('Flow model menu patterns distinguish normal Lite from Lower Priority Lite', async () => {
+  const { flowModelMenuPattern } = await loadGoogleFlowModule();
+
+  assert.equal(typeof flowModelMenuPattern, 'function');
+
+  const normalLite = flowModelMenuPattern('Veo 3.1 - Lite');
+  const lowerPriorityLite = flowModelMenuPattern('Veo 3.1 - Lite [Lower Priority]');
+
+  assert.match('Veo 3.1 - Lite', normalLite);
+  assert.doesNotMatch('Veo 3.1 - Lite [Lower Priority]', normalLite);
+  assert.match('Veo 3.1 - Lite [Lower Priority]', lowerPriorityLite);
+  assert.doesNotMatch('Veo 3.1 - Lite', lowerPriorityLite);
+});
+
 test('GoogleFlowAutomation disables Agent, selects simple video mode, uploads an image, submits, and captures evidence', async () => {
   const { GoogleFlowAutomation } = await loadGoogleFlowModule();
 

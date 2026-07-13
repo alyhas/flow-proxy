@@ -2882,13 +2882,16 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function flowModelMenuPattern(model) {
+export function flowModelMenuPattern(model) {
   const normalized = String(model || '').toLowerCase();
   if (normalized.includes('omni')) {
     return /(?:Gemini\s*)?Omni\s*Flash/i;
   }
+  if (normalized.includes('lite') && /lower\s*priority/.test(normalized)) {
+    return /Veo\s*3\.1\s*-?\s*Lite[\s\S]*\[\s*Lower\s+Priority\s*\]/i;
+  }
   if (normalized.includes('lite')) {
-    return /Veo\s*3\.1\s*-?\s*Lite/i;
+    return /Veo\s*3\.1\s*-?\s*Lite(?![\s\S]*\bLower\s+Priority\b)/i;
   }
   if (normalized.includes('quality')) {
     return /Veo\s*3\.1\s*-?\s*Quality/i;

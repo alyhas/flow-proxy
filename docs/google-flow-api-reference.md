@@ -36,6 +36,7 @@ Browser clients may use standard CORS preflight requests. `OPTIONS /v1/flow/*` r
 | Value | Model |
 | --- | --- |
 | `veo3.1-lite` | Veo 3.1 Lite |
+| `veo3.1-lite-lower-priority` | Veo 3.1 Lite [Lower Priority] |
 | `veo3.1-fast` | Veo 3.1 Fast |
 | `veo3.1-quality` | Veo 3.1 Quality |
 | `omni-flash` | Omni Flash |

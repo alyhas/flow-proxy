@@ -751,6 +751,14 @@ test('Flow proxy accepts current Flow model aliases and duration choices', async
   const { normalizeFlowModel, normalizeFlowDuration } = await loadFlowProxyModule();
 
   assert.equal(normalizeFlowModel('veo3.1-lite'), 'Veo 3.1 - Lite');
+  assert.equal(
+    normalizeFlowModel('veo3.1-lite-lower-priority'),
+    'Veo 3.1 - Lite [Lower Priority]',
+  );
+  assert.equal(
+    normalizeFlowModel('Veo 3.1 - Lite [Lower Priority]'),
+    'Veo 3.1 - Lite [Lower Priority]',
+  );
   assert.equal(normalizeFlowModel('Veo 3.1 Quality'), 'Veo 3.1 - Quality');
   assert.equal(normalizeFlowModel('Gemini Omni Flash'), 'Omni Flash');
   assert.equal(normalizeFlowDuration('4'), '4s');

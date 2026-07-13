@@ -58,6 +58,7 @@ test('Flow consumer portal serves the external API demo page', async () => {
     assert.equal(response.status, 200);
     assert.match(html, /Google Flow External Consumer Portal/);
     assert.match(html, /value="veo3\.1-lite"/);
+    assert.match(html, /value="veo3\.1-lite-lower-priority"/);
     assert.match(html, /value="veo3\.1-fast"/);
     assert.match(html, /value="veo3\.1-quality"/);
     assert.match(html, /value="omni-flash"/);
@@ -113,7 +114,7 @@ test('Flow consumer portal uploads an image and forwards a model-aware request t
   try {
     const form = new FormData();
     form.set('prompt', 'make a premium vertical product clip');
-    form.set('model', 'veo3.1-quality');
+    form.set('model', 'veo3.1-lite-lower-priority');
     form.set('duration', '10s');
     form.set('image', new Blob([Buffer.from('fake image bytes')], { type: 'image/jpeg' }), 'product shot.jpg');
 
@@ -125,7 +126,7 @@ test('Flow consumer portal uploads an image and forwards a model-aware request t
 
     assert.equal(response.status, 202);
     assert.equal(body.id, 'flow_portal_test');
-    assert.equal(body.portal.requestedModel, 'veo3.1-quality');
+    assert.equal(body.portal.requestedModel, 'veo3.1-lite-lower-priority');
     assert.equal(body.portal.requestedDuration, '10s');
     assert.match(body.portal.uploadedImagePath, /product-shot\.jpg$/);
     assert.deepEqual(body.portal.uploadedImagePaths, [body.portal.uploadedImagePath]);
@@ -133,7 +134,7 @@ test('Flow consumer portal uploads an image and forwards a model-aware request t
     assert.equal(proxyCalls.length, 1);
     assert.equal(proxyCalls[0].authorization, 'Bearer flow-token');
     assert.equal(proxyCalls[0].body.prompt, 'make a premium vertical product clip');
-    assert.equal(proxyCalls[0].body.model, 'veo3.1-quality');
+    assert.equal(proxyCalls[0].body.model, 'veo3.1-lite-lower-priority');
     assert.equal(proxyCalls[0].body.duration, '10s');
     assert.deepEqual(proxyCalls[0].body.imagePaths, body.portal.uploadedImagePaths);
     assert.equal(proxyCalls[0].body.image_count, 1);
