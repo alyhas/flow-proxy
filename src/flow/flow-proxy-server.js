@@ -17,8 +17,8 @@ export const DEFAULT_FLOW_PROXY_HOST = '127.0.0.1';
 export const DEFAULT_FLOW_PROXY_PORT = 8797;
 export const DEFAULT_FLOW_MAX_CONCURRENT_JOBS = 20;
 export const FLOW_MODEL_PRESETS = {
-  veo31lite: 'Veo 3.1 - Lite',
-  veolite: 'Veo 3.1 - Lite',
+  veo31lite: 'Veo 3.1 - Lite [Lower Priority]',
+  veolite: 'Veo 3.1 - Lite [Lower Priority]',
   veo31litelowerpriority: 'Veo 3.1 - Lite [Lower Priority]',
   veolitelowerpriority: 'Veo 3.1 - Lite [Lower Priority]',
   veo31fast: 'Veo 3.1 - Fast',

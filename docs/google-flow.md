@@ -98,6 +98,8 @@ The portal accepts:
 - a model choice: `veo3.1-lite`, `veo3.1-lite-lower-priority`, `veo3.1-fast`, `veo3.1-quality`, or `omni-flash`
 - a duration choice: `4s`, `6s`, `8s`, or `10s`
 
+Both Lite values select `Veo 3.1 - Lite [Lower Priority]`; `veo3.1-lite` is retained as the backward-compatible default Lite alias.
+
 On submit, it saves the upload under `uploads/flow-consumer/`, sends a JSON request to the Flow proxy at `POST /v1/flow/videos/from-image`, and polls `GET /portal/flow/jobs/:jobId` until the proxy reports a terminal job status. The proxy keeps the actual Google Flow browser automation isolated behind `http://127.0.0.1:8797`.
 
 The Flow proxy runs up to 20 generation jobs concurrently. Requests above that limit remain queued and are promoted in FIFO order as slots become available.

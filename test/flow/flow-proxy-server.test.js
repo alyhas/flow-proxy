@@ -390,7 +390,7 @@ test('Flow proxy accepts public multipart image uploads on the versioned API rou
     assert.equal(body.status, 'running');
     assert.equal(body.request.imagePath, undefined);
     assert.equal(body.request.prompt, 'make Image 1 a public API upload video');
-    assert.equal(body.request.model, 'Veo 3.1 - Lite');
+    assert.equal(body.request.model, 'Veo 3.1 - Lite [Lower Priority]');
     assert.equal(body.request.duration, '4s');
     assert.equal(body.request.imageCount, 1);
     assert.deepEqual(body.request.imageSourceCounts, {
@@ -419,7 +419,7 @@ test('Flow proxy accepts public multipart image uploads on the versioned API rou
     assert.equal(calls[0].imagePaths.length, 1);
     assert.equal(calls[0].imagePaths[0], calls[0].imagePath);
     assert.equal(calls[0].prompt, 'make Image 1 a public API upload video');
-    assert.equal(calls[0].model, 'Veo 3.1 - Lite');
+    assert.equal(calls[0].model, 'Veo 3.1 - Lite [Lower Priority]');
     assert.equal(calls[0].duration, '4s');
     assert.equal(await fs.readFile(calls[0].imagePath, 'utf8'), 'fake image bytes');
   } finally {
@@ -890,7 +890,8 @@ test('Flow proxy infers multi-image intent from prompts and rejects missing uplo
 test('Flow proxy accepts current Flow model aliases and duration choices', async () => {
   const { normalizeFlowModel, normalizeFlowDuration } = await loadFlowProxyModule();
 
-  assert.equal(normalizeFlowModel('veo3.1-lite'), 'Veo 3.1 - Lite');
+  assert.equal(normalizeFlowModel('veo3.1-lite'), 'Veo 3.1 - Lite [Lower Priority]');
+  assert.equal(normalizeFlowModel('Veo 3.1 - Lite'), 'Veo 3.1 - Lite [Lower Priority]');
   assert.equal(
     normalizeFlowModel('veo3.1-lite-lower-priority'),
     'Veo 3.1 - Lite [Lower Priority]',
