@@ -25,6 +25,7 @@ test('Flow desktop config builds a separate Google Flow proxy environment', asyn
     env: {
       GOOGLE_FLOW_PROXY_PORT: '8899',
       GOOGLE_FLOW_PROXY_TOKEN: 'flow-secret',
+      GOOGLE_FLOW_MAX_CONCURRENT_JOBS: '20',
     },
     projectRoot,
   });
@@ -32,6 +33,7 @@ test('Flow desktop config builds a separate Google Flow proxy environment', asyn
   assert.equal(settings.host, '127.0.0.1');
   assert.equal(settings.port, 8899);
   assert.equal(settings.token, 'flow-secret');
+  assert.equal(settings.maxConcurrentJobs, 20);
   assert.equal(settings.profileDir, path.resolve(projectRoot, 'profiles/google-flow-default-chrome'));
   assert.equal(settings.keepOpen, true);
 
@@ -39,6 +41,7 @@ test('Flow desktop config builds a separate Google Flow proxy environment', asyn
     GOOGLE_FLOW_PROXY_HOST: '127.0.0.1',
     GOOGLE_FLOW_PROXY_PORT: '8899',
     GOOGLE_FLOW_PROXY_TOKEN: 'flow-secret',
+    GOOGLE_FLOW_MAX_CONCURRENT_JOBS: '20',
     GOOGLE_FLOW_PROFILE_DIR: path.resolve(projectRoot, 'profiles/google-flow-default-chrome'),
     GOOGLE_FLOW_DOWNLOADS_DIR: settings.downloadsDir,
     GOOGLE_FLOW_OUTPUT_DIR: path.resolve(projectRoot, 'output/google-flow'),

@@ -15,6 +15,7 @@ import {
 
 export const DEFAULT_FLOW_PROXY_HOST = '127.0.0.1';
 export const DEFAULT_FLOW_PROXY_PORT = 8797;
+export const DEFAULT_FLOW_MAX_CONCURRENT_JOBS = 20;
 export const FLOW_MODEL_PRESETS = {
   veo31lite: 'Veo 3.1 - Lite',
   veolite: 'Veo 3.1 - Lite',
@@ -471,11 +472,11 @@ export function createInMemoryFlowJobStore({ now = () => new Date() } = {}) {
   const jobs = new Map();
 
   return {
-    create(request) {
+    create(request, { status = 'running' } = {}) {
       const timestamp = nowIso(now);
       const job = {
         id: createJobId(now),
-        status: 'running',
+        status: status === 'queued' ? 'queued' : 'running',
         createdAt: timestamp,
         updatedAt: timestamp,
         request: clone(request),
@@ -565,11 +566,11 @@ export function createFileFlowJobStore({
   }
 
   return {
-    create(request) {
+    create(request, { status = 'running' } = {}) {
       const timestamp = nowIso(now);
       const job = {
         id: createJobId(now),
-        status: 'running',
+        status: status === 'queued' ? 'queued' : 'running',
         createdAt: timestamp,
         updatedAt: timestamp,
         request: clone(request),
@@ -607,6 +608,17 @@ export function createFileFlowJobStore({
 
 function countActiveJobs(jobStore) {
   return jobStore.list().filter((job) => ['queued', 'running'].includes(job.status)).length;
+}
+
+function countJobsWithStatus(jobStore, status) {
+  return jobStore.list().filter((job) => job.status === status).length;
+}
+
+function normalizeMaxConcurrentJobs(value) {
+  const parsed = Number.parseInt(String(value ?? ''), 10);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_FLOW_MAX_CONCURRENT_JOBS;
 }
 
 function serializeJobList(jobStore, limit = 25) {
@@ -1356,6 +1368,7 @@ export function createFlowProxyHandler({
   downloadsDir = process.env.GOOGLE_FLOW_DOWNLOADS_DIR || defaultDownloadsDir(),
   uploadDir = process.env.GOOGLE_FLOW_UPLOAD_DIR || defaultUploadDir,
   fetchImpl = fetch,
+  maxConcurrentJobs = process.env.GOOGLE_FLOW_MAX_CONCURRENT_JOBS || DEFAULT_FLOW_MAX_CONCURRENT_JOBS,
   runFlowGeneration = async (request) => runGoogleFlowImageToVideo({
     imagePath: request.imagePath,
     imagePaths: request.imagePaths,
@@ -1372,6 +1385,79 @@ export function createFlowProxyHandler({
     },
   }),
 } = {}) {
+  const concurrencyLimit = normalizeMaxConcurrentJobs(maxConcurrentJobs);
+  const queuedJobIds = [];
+  let drainScheduled = false;
+
+  function scheduleQueueDrain() {
+    if (drainScheduled) {
+      return;
+    }
+    drainScheduled = true;
+    queueMicrotask(() => {
+      drainScheduled = false;
+      drainQueue();
+    });
+  }
+
+  function startJob(job) {
+    let runnableJob = job;
+    if (runnableJob.status === 'queued') {
+      runnableJob = jobStore.update(runnableJob.id, {
+        status: 'running',
+        error: null,
+      });
+    }
+
+    if (!runnableJob || runnableJob.status !== 'running') {
+      scheduleQueueDrain();
+      return;
+    }
+
+    void Promise.resolve()
+      .then(() => runFlowGeneration(runnableJob.request))
+      .then((result) => {
+        jobStore.update(runnableJob.id, {
+          status: 'completed',
+          result,
+          error: null,
+        });
+      })
+      .catch((error) => {
+        jobStore.update(runnableJob.id, {
+          status: 'failed',
+          result: null,
+          error: {
+            code: error.code || 'FLOW_JOB_FAILED',
+            message: error.message,
+          },
+        });
+      })
+      .finally(scheduleQueueDrain);
+  }
+
+  function drainQueue() {
+    while (countJobsWithStatus(jobStore, 'running') < concurrencyLimit && queuedJobIds.length > 0) {
+      const jobId = queuedJobIds.shift();
+      const job = jobStore.get(jobId);
+      if (!job || job.status !== 'queued') {
+        continue;
+      }
+      startJob(job);
+    }
+  }
+
+  function healthBody() {
+    return {
+      status: 'ok',
+      service: 'google-flow-proxy',
+      activeJobs: countActiveJobs(jobStore),
+      runningJobs: countJobsWithStatus(jobStore, 'running'),
+      queuedJobs: countJobsWithStatus(jobStore, 'queued'),
+      maxConcurrentJobs: concurrencyLimit,
+    };
+  }
+
   return async function flowProxyHandler(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1');
 
@@ -1382,11 +1468,7 @@ export function createFlowProxyHandler({
       }
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        sendJson(res, 200, {
-          status: 'ok',
-          service: 'google-flow-proxy',
-          activeJobs: countActiveJobs(jobStore),
-        });
+        sendJson(res, 200, healthBody());
         return;
       }
 
@@ -1395,11 +1477,7 @@ export function createFlowProxyHandler({
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/flow/health') {
-        sendJson(res, 200, {
-          status: 'ok',
-          service: 'google-flow-proxy',
-          activeJobs: countActiveJobs(jobStore),
-        });
+        sendJson(res, 200, healthBody());
         return;
       }
 
@@ -1449,27 +1527,16 @@ export function createFlowProxyHandler({
 
       if (req.method === 'POST' && url.pathname === '/v1/flow/videos/from-image') {
         const request = await readGenerationRequest(req, { downloadsDir, uploadDir, fetchImpl });
-        const job = jobStore.create(request);
+        const shouldQueue = countJobsWithStatus(jobStore, 'running') >= concurrencyLimit;
+        const job = jobStore.create(request, {
+          status: shouldQueue ? 'queued' : 'running',
+        });
 
-        void Promise.resolve()
-          .then(() => runFlowGeneration(request))
-          .then((result) => {
-            jobStore.update(job.id, {
-              status: 'completed',
-              result,
-              error: null,
-            });
-          })
-          .catch((error) => {
-            jobStore.update(job.id, {
-              status: 'failed',
-              result: null,
-              error: {
-                code: error.code || 'FLOW_JOB_FAILED',
-                message: error.message,
-              },
-            });
-          });
+        if (shouldQueue) {
+          queuedJobIds.push(job.id);
+        } else {
+          startJob(job);
+        }
 
         sendJson(res, 202, serializeJob(job));
         return;
@@ -1501,6 +1568,7 @@ export async function startFlowProxyServer({
 }
 
 export default {
+  DEFAULT_FLOW_MAX_CONCURRENT_JOBS,
   DEFAULT_FLOW_PROXY_HOST,
   DEFAULT_FLOW_PROXY_PORT,
   createFlowProxyHandler,

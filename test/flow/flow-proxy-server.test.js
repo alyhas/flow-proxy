@@ -30,6 +30,16 @@ async function listen(handler) {
   };
 }
 
+async function waitForCondition(predicate, message, { attempts = 100, delayMs = 10 } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw new Error(message);
+}
+
 test('Flow proxy file job store preserves completed jobs and fails stale running jobs on reload', async () => {
   const { createFileFlowJobStore } = await loadFlowProxyModule();
 
@@ -111,6 +121,9 @@ test('Flow proxy exposes health and creates a separate Google Flow generation jo
     assert.equal(health.status, 'ok');
     assert.equal(health.service, 'google-flow-proxy');
     assert.equal(health.activeJobs, 0);
+    assert.equal(health.runningJobs, 0);
+    assert.equal(health.queuedJobs, 0);
+    assert.equal(health.maxConcurrentJobs, 20);
 
     const routedHealth = await fetch(`${app.baseUrl}/v1/flow/health`, {
       headers: {
@@ -121,6 +134,9 @@ test('Flow proxy exposes health and creates a separate Google Flow generation jo
     assert.equal(routedHealth.status, 'ok');
     assert.equal(routedHealth.service, 'google-flow-proxy');
     assert.equal(routedHealth.activeJobs, 0);
+    assert.equal(routedHealth.runningJobs, 0);
+    assert.equal(routedHealth.queuedJobs, 0);
+    assert.equal(routedHealth.maxConcurrentJobs, 20);
 
     const optionsResponse = await fetch(`${app.baseUrl}/v1/flow/videos/from-image`, {
       method: 'OPTIONS',
@@ -204,6 +220,130 @@ test('Flow proxy exposes health and creates a separate Google Flow generation jo
         imageReferences: [],
       },
     }]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Flow proxy runs up to its concurrency limit and drains queued jobs FIFO', async () => {
+  const { createFlowProxyHandler, createInMemoryFlowJobStore } = await loadFlowProxyModule();
+
+  const jobStore = createInMemoryFlowJobStore();
+  const calls = [];
+  const pending = [];
+  const app = await listen(createFlowProxyHandler({
+    jobStore,
+    authToken: 'flow-token',
+    maxConcurrentJobs: 2,
+    runFlowGeneration: async (request) => {
+      calls.push(request.prompt);
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    },
+  }));
+
+  async function createJob(prompt) {
+    const response = await fetch(`${app.baseUrl}/v1/flow/videos/from-image`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer flow-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        imagePath: `C:/tmp/${prompt}.jpg`,
+        prompt,
+        model: 'veo3.1-fast',
+        duration: '8s',
+      }),
+    });
+    return response.json();
+  }
+
+  try {
+    const first = await createJob('first');
+    const second = await createJob('second');
+    const third = await createJob('third');
+
+    await waitForCondition(() => calls.length === 2, 'first two jobs did not start');
+    assert.deepEqual(calls, ['first', 'second']);
+    assert.equal(first.status, 'running');
+    assert.equal(second.status, 'running');
+    assert.equal(third.status, 'queued');
+
+    const saturatedHealth = await fetch(`${app.baseUrl}/health`).then((response) => response.json());
+    assert.deepEqual({
+      activeJobs: saturatedHealth.activeJobs,
+      runningJobs: saturatedHealth.runningJobs,
+      queuedJobs: saturatedHealth.queuedJobs,
+      maxConcurrentJobs: saturatedHealth.maxConcurrentJobs,
+    }, {
+      activeJobs: 3,
+      runningJobs: 2,
+      queuedJobs: 1,
+      maxConcurrentJobs: 2,
+    });
+
+    pending[0].resolve({ status: 'completed', downloadedVideos: [] });
+    await waitForCondition(() => calls.length === 3, 'queued job did not start after a slot opened');
+    assert.deepEqual(calls, ['first', 'second', 'third']);
+    assert.equal(jobStore.get(third.id).status, 'running');
+
+    pending[1].resolve({ status: 'completed', downloadedVideos: [] });
+    pending[2].resolve({ status: 'completed', downloadedVideos: [] });
+    await waitForCondition(
+      () => [first.id, second.id, third.id].every((id) => jobStore.get(id)?.status === 'completed'),
+      'jobs did not complete',
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Flow proxy starts the next queued job when a running job fails', async () => {
+  const { createFlowProxyHandler, createInMemoryFlowJobStore } = await loadFlowProxyModule();
+
+  const jobStore = createInMemoryFlowJobStore();
+  const calls = [];
+  const pending = [];
+  const app = await listen(createFlowProxyHandler({
+    jobStore,
+    authToken: 'flow-token',
+    maxConcurrentJobs: 1,
+    runFlowGeneration: async (request) => {
+      calls.push(request.prompt);
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    },
+  }));
+
+  async function createJob(prompt) {
+    return fetch(`${app.baseUrl}/v1/flow/videos/from-image`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer flow-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        imagePath: `C:/tmp/${prompt}.jpg`,
+        prompt,
+        model: 'veo3.1-fast',
+      }),
+    }).then((response) => response.json());
+  }
+
+  try {
+    const first = await createJob('will fail');
+    const second = await createJob('runs next');
+
+    assert.equal(first.status, 'running');
+    assert.equal(second.status, 'queued');
+    await waitForCondition(() => pending.length === 1, 'first job did not start');
+
+    pending[0].reject(Object.assign(new Error('provider failed'), { code: 'FLOW_GENERATION_FAILED' }));
+    await waitForCondition(() => calls.length === 2, 'queued job did not start after failure');
+    assert.equal(jobStore.get(first.id).status, 'failed');
+    assert.equal(jobStore.get(second.id).status, 'running');
+
+    pending[1].resolve({ status: 'completed', downloadedVideos: [] });
+    await waitForCondition(() => jobStore.get(second.id)?.status === 'completed', 'second job did not complete');
   } finally {
     await app.close();
   }

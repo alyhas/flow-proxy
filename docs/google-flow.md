@@ -100,6 +100,8 @@ The portal accepts:
 
 On submit, it saves the upload under `uploads/flow-consumer/`, sends a JSON request to the Flow proxy at `POST /v1/flow/videos/from-image`, and polls `GET /portal/flow/jobs/:jobId` until the proxy reports a terminal job status. The proxy keeps the actual Google Flow browser automation isolated behind `http://127.0.0.1:8797`.
 
+The Flow proxy runs up to 20 generation jobs concurrently. Requests above that limit remain queued and are promoted in FIFO order as slots become available.
+
 Completed jobs write the full lifecycle evidence under `output/google-flow/flow_<timestamp>-<suffix>/`:
 
 - `result.json` with the source image path, Flow project URL, selected model, detected media URLs, and `downloadedVideos`

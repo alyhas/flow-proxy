@@ -206,7 +206,7 @@ Poll every 3 to 5 seconds until `status` is `completed` or `failed`.
 ```js
 let job = createBody;
 
-while (job.status === 'running') {
+while (['queued', 'running'].includes(job.status)) {
   await new Promise((resolve) => setTimeout(resolve, 5000));
 
   const pollResponse = await fetch(

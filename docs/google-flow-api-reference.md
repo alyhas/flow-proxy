@@ -73,9 +73,15 @@ Response:
 {
   "status": "ok",
   "service": "google-flow-proxy",
-  "activeJobs": 0
+  "activeJobs": 0,
+  "runningJobs": 0,
+  "queuedJobs": 0,
+  "maxConcurrentJobs": 20
 }
 ```
+
+The proxy runs at most `20` Flow jobs concurrently. Additional accepted requests return
+`status: "queued"` and start automatically in FIFO order when a running job finishes.
 
 ## Create Video Job
 
@@ -323,6 +329,7 @@ Successful responses return the video bytes with `Content-Type: video/mp4`.
 
 | Status | Meaning |
 | --- | --- |
+| `queued` | The job is waiting for one of the 20 concurrent slots. Keep polling. |
 | `running` | The job is still in progress. Keep polling. |
 | `completed` | The job finished successfully. Download from `result.videos[*].url`. |
 | `failed` | The job failed. Read `error.code` and `error.message`. |
@@ -422,7 +429,7 @@ if (!createResponse.ok) {
 
 let job = await createResponse.json();
 
-while (job.status === 'running') {
+while (['queued', 'running'].includes(job.status)) {
   await new Promise((resolve) => setTimeout(resolve, 5000));
 
   const pollResponse = await fetch(`${apiBaseUrl}/v1/flow/jobs/${encodeURIComponent(job.id)}`, {

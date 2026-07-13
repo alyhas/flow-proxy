@@ -66,6 +66,7 @@ test('Flow consumer portal serves the external API demo page', async () => {
     assert.match(html, /value="6s"/);
     assert.match(html, /value="8s"/);
     assert.match(html, /value="10s"/);
+    assert.match(html, /\['queued', 'running'\]\.includes\(body\.status\)/);
   } finally {
     await app.close();
   }

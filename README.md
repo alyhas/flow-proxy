@@ -67,6 +67,7 @@ See [docs/google-flow-api-reference.md](docs/google-flow-api-reference.md) for t
 
 The Google Flow proxy's default local origin is `http://127.0.0.1:8797`.
 Use that default for the desktop app, local proxy, and Cloudflare Tunnel origin; do not move it to another port unless there is a specific one-off debugging reason.
+It runs up to 20 Flow generation jobs concurrently and queues additional requests.
 
 ```powershell
 npm run flow:proxy:tunnel -- --token <FLOW_API_TOKEN>

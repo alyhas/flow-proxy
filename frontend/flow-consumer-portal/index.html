@@ -343,7 +343,7 @@
         const response = await fetch(`/portal/flow/jobs/${encodeURIComponent(jobId)}`);
         const body = await response.json();
         addEvent(`Proxy job ${body.status || response.status}`, body);
-        if (body.status && body.status !== 'running') {
+        if (body.status && !['queued', 'running'].includes(body.status)) {
           if (body.result?.projectUrl) {
             addEvent('Flow project', body.result.projectUrl);
           }
