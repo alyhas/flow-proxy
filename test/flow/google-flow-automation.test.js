@@ -195,7 +195,7 @@ function createFakePage() {
     },
     getByRole(role, options = {}) {
       const name = options.name?.toString?.() ?? String(options.name);
-      if (role === 'button' && name === '/Create/i') {
+      if (role === 'button' && name === '/^(?:arrow_forward|Create|arrow_forward Create)$/i') {
         return {
           async count() {
             return 2;
@@ -1707,7 +1707,8 @@ test('GoogleFlowAutomation refuses to click Create twice if submit does not star
       if (source.includes('Search assets|Upload media')) {
         return true;
       }
-      if (source.includes('candidate.node.click()')) {
+      if (source.includes('candidate.node.click()') && source.includes('arrow_forward')) {
+        calls.push(['domClick']);
         return false;
       }
       if (source.includes('hasPrompt') && source.includes('Clear prompt')) {
@@ -1723,7 +1724,7 @@ test('GoogleFlowAutomation refuses to click Create twice if submit does not star
     },
     getByRole(role, options = {}) {
       const name = options.name?.toString?.() ?? String(options.name);
-      if (role === 'button' && name === '/Create/i') {
+      if (role === 'button' && name === '/^(?:arrow_forward|Create|arrow_forward Create)$/i') {
         return createFakeLocator({ label: 'composer create', calls });
       }
       return createFakeLocator({ label: `role:${role}:${name}`, calls, count: 0, visible: false });
@@ -1740,11 +1741,19 @@ test('GoogleFlowAutomation refuses to click Create twice if submit does not star
   });
 
   await assert.rejects(
-    () => automation._submitCreate(1000),
+    () => automation._submitCreate(30_000),
     /Flow Create click did not start generation; composer is still ready to submit/,
   );
 
   assert.equal(composerChecks, 1);
+  assert.equal(calls.some(([name]) => name === 'domClick'), false);
+  assert.deepEqual(
+    calls.filter(([name]) => name === 'waitForTimeout'),
+    [
+      ['waitForTimeout', 500],
+      ['waitForTimeout', 5000],
+    ],
+  );
   assert.deepEqual(
     calls.filter(([name]) => ['press', 'click'].includes(name)),
     [

@@ -23,6 +23,7 @@ export const defaultSimpleVideoSettings = {
 };
 
 const BARE_FAILED_TILE_GRACE_MS = 90 * 1000;
+const CREATE_SUBMIT_CONFIRM_TIMEOUT_MS = 5000;
 const flowContextSessions = new Map();
 
 function sleep(ms) {
@@ -1931,7 +1932,7 @@ export class GoogleFlowAutomation {
     if (!clicked) {
       throw new Error('Enabled Create button not found');
     }
-    await this.page.waitForTimeout?.(1000);
+    await this.page.waitForTimeout?.(Math.min(actionTimeout, CREATE_SUBMIT_CONFIRM_TIMEOUT_MS));
     if (await this._pageTextIncludes('Prompt must be provided')) {
       throw new Error('Flow rejected the prompt: prompt was not committed to the editor');
     }
@@ -1941,51 +1942,9 @@ export class GoogleFlowAutomation {
   }
 
   async _clickComposerCreateButton(timeoutMs) {
-    const clickedByDom = await this.page.evaluate(() => {
-      const visible = (node) => {
-        const rect = node.getBoundingClientRect();
-        const style = window.getComputedStyle(node);
-        return rect.width > 0
-          && rect.height > 0
-          && style.visibility !== 'hidden'
-          && style.display !== 'none';
-      };
-      const label = (node) => `${node.innerText || node.textContent || ''} ${node.getAttribute('aria-label') || ''}`
-        .replace(/\s+/g, ' ')
-        .trim();
-      const candidates = [...document.querySelectorAll('button, [role="button"]')]
-        .filter(visible)
-        .map((node) => ({
-          node,
-          text: label(node),
-          rect: node.getBoundingClientRect(),
-          disabled: Boolean(node.disabled) || node.getAttribute('aria-disabled') === 'true',
-        }))
-        .filter((candidate) => (
-          !candidate.disabled
-          && candidate.rect.top > window.innerHeight * 0.45
-          && candidate.rect.left > window.innerWidth * 0.45
-          && candidate.rect.top < window.innerHeight - 12
-          && /^(?:arrow_forward|Create|arrow_forward Create)$/i.test(candidate.text)
-        ))
-        .sort((left, right) => (
-          right.rect.top - left.rect.top
-          || right.rect.left - left.rect.left
-        ));
-
-      const candidate = candidates[0];
-      if (!candidate) {
-        return false;
-      }
-      candidate.node.click();
-      return true;
-    }).catch(() => false);
-
-    if (clickedByDom === true) {
-      return true;
-    }
-
-    return clickVisibleEnabled(this.page.getByRole('button', { name: /Create/i }), {
+    return clickVisibleEnabled(this.page.getByRole('button', {
+      name: /^(?:arrow_forward|Create|arrow_forward Create)$/i,
+    }), {
       fromEnd: true,
       timeoutMs,
     });
