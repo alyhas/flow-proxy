@@ -1813,6 +1813,61 @@ test('GoogleFlowAutomation opens a ready generated video tile before collecting 
   ]);
 });
 
+test('GoogleFlowAutomation reloads a completed project to hydrate its direct MP4 source', async () => {
+  const { GoogleFlowAutomation } = await loadGoogleFlowModule();
+
+  assert.equal(typeof GoogleFlowAutomation, 'function');
+
+  const calls = [];
+  let hydrated = false;
+  const automation = new GoogleFlowAutomation({
+    page: {
+      url() {
+        return 'https://labs.google/fx/tools/flow/project/project-id';
+      },
+      async waitForFunction(_callback, _arg, options) {
+        calls.push(['waitForFunction', options.timeout]);
+        if (!hydrated) {
+          throw new Error('video source not hydrated');
+        }
+      },
+      async reload(options) {
+        calls.push(['reload', options.waitUntil]);
+        hydrated = true;
+      },
+    },
+    evidenceWriter: {
+      async capture() {
+        return {};
+      },
+    },
+    logger: { info() {} },
+  });
+  automation._collectVideoSources = async () => (hydrated
+    ? [{
+        kind: 'video',
+        index: 0,
+        src: 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=direct-mp4',
+        currentSrc: null,
+      }]
+    : [{ kind: 'img', index: 0, src: 'https://labs.google/thumbnail' }]);
+  automation._openGeneratedVideoIfNeeded = async () => {
+    calls.push(['openGeneratedVideo']);
+    return false;
+  };
+
+  const sources = await automation._resolveDirectGeneratedVideoSources(30_000);
+
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].kind, 'video');
+  assert.match(sources[0].src, /media\.getMediaUrlRedirect/);
+  assert.deepEqual(calls, [
+    ['waitForFunction', 5000],
+    ['reload', 'domcontentloaded'],
+    ['waitForFunction', 30000],
+  ]);
+});
+
 test('GoogleFlowAutomation downloads generated video media into the evidence directory', async () => {
   const { GoogleFlowAutomation } = await loadGoogleFlowModule();
 
@@ -1925,6 +1980,44 @@ test('GoogleFlowAutomation downloads only one video source per Flow API job', as
   assert.deepEqual(requestedUrls, ['blob:https://labs.google/new-video']);
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].sourceIndex, 0);
+});
+
+test('GoogleFlowAutomation rejects ZIP bytes returned by a supposed direct video URL', async () => {
+  const { GoogleFlowAutomation } = await loadGoogleFlowModule();
+
+  assert.equal(typeof GoogleFlowAutomation, 'function');
+
+  const automation = new GoogleFlowAutomation({
+    page: {
+      context: () => ({
+        request: {
+          async get() {
+            return {
+              ok: () => true,
+              status: () => 200,
+              headers: () => ({ 'content-type': 'application/zip' }),
+              body: async () => Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]),
+            };
+          },
+        },
+      }),
+    },
+    evidenceWriter: {
+      async writeBinaryArtifact() {
+        throw new Error('ZIP bytes must not be written as a video artifact');
+      },
+    },
+    logger: { info() {} },
+  });
+
+  await assert.rejects(
+    () => automation._downloadGeneratedVideos([{
+      kind: 'video',
+      index: 0,
+      src: 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=zip',
+    }]),
+    /direct URL returned a ZIP bundle/,
+  );
 });
 
 test('GoogleFlowAutomation downloads the selected video from the Flow UI when no video src is exposed', async () => {
@@ -2051,6 +2144,32 @@ test('GoogleFlowAutomation saves a UI download when the browser exposes no temp 
   }
 });
 
+test('GoogleFlowAutomation refuses Flow ZIP bundles instead of exposing them as MP4 video', async () => {
+  const { GoogleFlowAutomation } = await loadGoogleFlowModule();
+
+  assert.equal(typeof GoogleFlowAutomation, 'function');
+
+  const automation = new GoogleFlowAutomation({
+    page: {},
+    evidenceWriter: {
+      outputDir: 'C:/evidence',
+      async capture() {
+        return {};
+      },
+    },
+    logger: { info() {} },
+  });
+
+  await assert.rejects(
+    () => automation._saveUiDownloadArtifact({
+      suggestedFilename() {
+        return 'download.zip';
+      },
+    }),
+    /ZIP bundle; a direct generated-video MP4 is required/,
+  );
+});
+
 test('GoogleFlowAutomation recovers a late visible generated video after ready wait timeout', async () => {
   const { GoogleFlowAutomation } = await loadGoogleFlowModule();
 
@@ -2062,6 +2181,7 @@ test('GoogleFlowAutomation recovers a late visible generated video after ready w
 
   const clicks = [];
   const written = [];
+  let directSourceReady = false;
   const automation = new GoogleFlowAutomation({
     page: {
       async evaluate(callback) {
@@ -2076,7 +2196,14 @@ test('GoogleFlowAutomation recovers a late visible generated video after ready w
           return false;
         }
         if (source.includes("document.querySelectorAll('video')")) {
-          return [];
+          return directSourceReady
+            ? [{
+                kind: 'video',
+                index: 0,
+                src: 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=late-video',
+                currentSrc: null,
+              }]
+            : [];
         }
         if (source.includes('/download/i')) {
           return { x: 890, y: 94 };
@@ -2086,12 +2213,29 @@ test('GoogleFlowAutomation recovers a late visible generated video after ready w
         }
         return null;
       },
+      context() {
+        return {
+          request: {
+            async get(url) {
+              assert.match(url, /media\.getMediaUrlRedirect/);
+              return {
+                ok: () => true,
+                status: () => 200,
+                headers: () => ({ 'content-type': 'video/mp4' }),
+                body: async () => Buffer.from('late generated video'),
+              };
+            },
+          },
+        };
+      },
       mouse: {
         async click(x, y) {
           clicks.push([x, y]);
         },
       },
-      async waitForFunction() {},
+      async waitForFunction() {
+        directSourceReady = true;
+      },
       async waitForTimeout() {},
       async waitForEvent(eventName) {
         assert.equal(eventName, 'download');
@@ -2124,10 +2268,10 @@ test('GoogleFlowAutomation recovers a late visible generated video after ready w
       { failedTileBaseline: 0 },
     );
 
-    assert.deepEqual(clicks, [[192.5, 276], [890, 94]]);
-    assert.deepEqual(written, [{ fileName: 'late-video.mp4', data: 'late generated video' }]);
+    assert.deepEqual(clicks, []);
+    assert.deepEqual(written, [{ fileName: 'generated-video-1.mp4', data: 'late generated video' }]);
     assert.equal(recovered.downloadedVideos.length, 1);
-    assert.equal(recovered.downloadedVideos[0].filePath, 'C:/evidence/late-video.mp4');
+    assert.equal(recovered.downloadedVideos[0].filePath, 'C:/evidence/generated-video-1.mp4');
     assert.equal(recovered.downloadedVideos[0].sizeBytes, 'late generated video'.length);
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
@@ -2155,11 +2299,19 @@ test('GoogleFlowAutomation recovers when timeout lands on generated video editor
         if (source.includes('document.body?.innerText ||')) {
           return '';
         }
+        if (source.includes('hasVideoDetailDownload')) {
+          return true;
+        }
         if (source.includes('document.querySelectorAll(videoSelector)')) {
           return false;
         }
         if (source.includes("document.querySelectorAll('video')")) {
-          return [];
+          return [{
+            kind: 'video',
+            index: 0,
+            src: 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=editor-video',
+            currentSrc: null,
+          }];
         }
         if (source.includes('/download/i')) {
           return { x: 1022, y: 38 };
@@ -2168,6 +2320,21 @@ test('GoogleFlowAutomation recovers when timeout lands on generated video editor
           throw new Error('should not try to reopen a tile when already in generated video detail');
         }
         return null;
+      },
+      context() {
+        return {
+          request: {
+            async get(url) {
+              assert.match(url, /media\.getMediaUrlRedirect/);
+              return {
+                ok: () => true,
+                status: () => 200,
+                headers: () => ({ 'content-type': 'video/mp4' }),
+                body: async () => Buffer.from('editor generated video'),
+              };
+            },
+          },
+        };
       },
       mouse: {
         async click(x, y) {
@@ -2206,10 +2373,10 @@ test('GoogleFlowAutomation recovers when timeout lands on generated video editor
       { failedTileBaseline: 0 },
     );
 
-    assert.deepEqual(clicks, [[1022, 38]]);
-    assert.deepEqual(written, [{ fileName: 'editor-video.mp4', data: 'editor generated video' }]);
+    assert.deepEqual(clicks, []);
+    assert.deepEqual(written, [{ fileName: 'generated-video-1.mp4', data: 'editor generated video' }]);
     assert.equal(recovered.downloadedVideos.length, 1);
-    assert.equal(recovered.downloadedVideos[0].filePath, 'C:/evidence/editor-video.mp4');
+    assert.equal(recovered.downloadedVideos[0].filePath, 'C:/evidence/generated-video-1.mp4');
     assert.equal(recovered.downloadedVideos[0].sizeBytes, 'editor generated video'.length);
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });

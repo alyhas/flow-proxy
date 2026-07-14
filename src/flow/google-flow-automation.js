@@ -389,19 +389,11 @@ export class GoogleFlowAutomation {
     }
 
     if (downloadedVideos.length === 0) {
-      await this._openGeneratedVideoIfNeeded(timeoutMs);
-      videoSources = await this._collectVideoSources();
-      if (!videoSources.some((source) => source.kind === 'video' && (source.currentSrc || source.src))) {
-        await this._openGeneratedVideoIfNeeded(timeoutMs, { force: true });
-        videoSources = await this._collectVideoSources();
-      }
+      videoSources = await this._resolveDirectGeneratedVideoSources(timeoutMs);
       downloadedVideos = await this._downloadGeneratedVideos(videoSources);
-      if (downloadedVideos.length === 0) {
-        downloadedVideos = await this._downloadSelectedGeneratedVideoFromUi(timeoutMs);
-      }
     }
     if (downloadedVideos.length === 0) {
-      throw new Error('Generated video was not downloaded; refusing to return a completed Flow job without an output file');
+      throw new Error('Generated video direct MP4 was not downloaded; refusing to return a ZIP bundle as a completed Flow job');
     }
     await this._capture('08-video-ready');
 
@@ -2150,11 +2142,8 @@ export class GoogleFlowAutomation {
       throw createFlowGenerationFailureError(failureMessage);
     }
 
-    if (!await this._hasGeneratedVideoDetailDownload()) {
-      await this._openGeneratedVideoIfNeeded(timeoutMs, { force: true });
-    }
     await this._waitForDownloadableGeneratedVideo(timeoutMs);
-    let videoSources = await this._collectVideoSources();
+    const videoSources = await this._resolveDirectGeneratedVideoSources(timeoutMs);
     let downloadedVideos = [];
 
     try {
@@ -2164,14 +2153,7 @@ export class GoogleFlowAutomation {
     }
 
     if (downloadedVideos.length === 0) {
-      downloadedVideos = await this._downloadSelectedGeneratedVideoFromUi(timeoutMs);
-    }
-    if (downloadedVideos.length === 0) {
       return null;
-    }
-
-    if (!videoSources.some((source) => source.kind === 'video' && (source.currentSrc || source.src))) {
-      videoSources = await this._collectVideoSources().catch(() => videoSources);
     }
 
     return {
@@ -2384,6 +2366,55 @@ export class GoogleFlowAutomation {
     }, flowSelectors.video).catch(() => false);
   }
 
+  async _waitForDirectGeneratedVideoSource(timeoutMs) {
+    if (!this.page.waitForFunction) {
+      return false;
+    }
+
+    return this.page.waitForFunction(
+      (videoSelector) => [...document.querySelectorAll(videoSelector)].some((video) => (
+        video.currentSrc || video.src
+      )),
+      flowSelectors.video,
+      {
+        timeout: Math.min(toPositiveInteger(timeoutMs, config.ELEMENT_WAIT_TIMEOUT), 30000),
+      },
+    ).then(() => true).catch(() => false);
+  }
+
+  async _resolveDirectGeneratedVideoSources(timeoutMs) {
+    const hasDirectVideo = (sources) => sources.some((source) => (
+      source.kind === 'video' && (source.currentSrc || source.src)
+    ));
+    let videoSources = await this._collectVideoSources().catch(() => []);
+    if (hasDirectVideo(videoSources)) {
+      return videoSources;
+    }
+
+    await this._waitForDirectGeneratedVideoSource(Math.min(timeoutMs, 5000));
+    videoSources = await this._collectVideoSources().catch(() => videoSources);
+    if (hasDirectVideo(videoSources)) {
+      return videoSources;
+    }
+
+    const currentUrl = typeof this.page.url === 'function' ? this.page.url() : '';
+    if (/\/flow\/project\//i.test(currentUrl) && typeof this.page.reload === 'function') {
+      await this.page.reload({
+        waitUntil: 'domcontentloaded',
+        timeout: Math.min(toPositiveInteger(timeoutMs, config.ELEMENT_WAIT_TIMEOUT), 60000),
+      }).catch(() => null);
+      await this._waitForDirectGeneratedVideoSource(timeoutMs);
+      videoSources = await this._collectVideoSources().catch(() => videoSources);
+      if (hasDirectVideo(videoSources)) {
+        return videoSources;
+      }
+    }
+
+    await this._openGeneratedVideoIfNeeded(timeoutMs, { force: true });
+    await this._waitForDirectGeneratedVideoSource(timeoutMs);
+    return this._collectVideoSources().catch(() => videoSources);
+  }
+
   async _openGeneratedVideoIfNeeded(timeoutMs, { force = false } = {}) {
     if (!force && await this._hasVideoSource()) {
       return false;
@@ -2530,6 +2561,9 @@ export class GoogleFlowAutomation {
       if (!body?.length) {
         throw new Error('Generated video download returned an empty body');
       }
+      if (body.length >= 4 && body.readUInt32LE(0) === 0x04034b50) {
+        throw new Error('Generated video direct URL returned a ZIP bundle instead of video bytes');
+      }
 
       const fileName = `generated-video-${index + 1}${videoExtensionFromContentType(contentType)}`;
       const filePath = await this.evidenceWriter.writeBinaryArtifact(fileName, body);
@@ -2651,6 +2685,9 @@ export class GoogleFlowAutomation {
     const fileName = /\.[a-z0-9]+$/i.test(sanitizedSuggestedName)
       ? sanitizedSuggestedName
       : 'generated-video-1.mp4';
+    if (path.extname(fileName).toLowerCase() === '.zip') {
+      throw new Error('Flow UI returned a ZIP bundle; a direct generated-video MP4 is required');
+    }
 
     if (typeof download.saveAs === 'function' && this.evidenceWriter.outputDir) {
       try {
